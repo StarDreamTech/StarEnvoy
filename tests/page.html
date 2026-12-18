@@ -1,0 +1,118 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<title>星使 DOM 离线测试</title>
+<!-- This page uses only local data. The fake buttons only update counters. -->
+<div class="job-card-wrap active">
+  <li class="job-card-box">
+    <div class="job-info">
+      <a class="job-name" href="https://www.zhipin.com/job_detail/example.html?source=list"
+        >Python 全栈</a
+      >
+      <span class="job-salary">&#xe032;&#xe033;-&#xe033;&#xe031;K</span>
+      <ul class="tag-list">
+        <li>1-3年</li>
+        <li>本科</li>
+      </ul>
+    </div>
+    <div class="job-card-footer">
+      <span class="boss-name">测试公司</span><span class="company-location">杭州</span>
+    </div>
+  </li>
+</div>
+<div class="job-detail-container">
+  <div class="job-detail-box">
+    <div class="job-detail-header">
+      <span class="job-name">Python 全栈</span><button class="op-btn-chat">立即沟通</button>
+    </div>
+    <div class="job-detail-body">
+      <ul class="job-label-list">
+        <li>Rust</li>
+      </ul>
+      <p class="desc">开发桌面应用</p>
+      <div class="job-boss-info">
+        <h2 class="name">测试招聘人<span class="boss-active-time">本周活跃</span></h2>
+        <div class="boss-info-attr">示例 · 招聘专员</div>
+      </div>
+      <div class="job-address"><p class="job-address-desc">西湖区</p></div>
+      <a class="more-job-btn" href="https://www.zhipin.com/job_detail/example.html">更多</a>
+    </div>
+  </div>
+</div>
+<div id="notice"></div>
+<output></output>
+<script type="module">
+  const output = document.querySelector('output');
+  try {
+    const source = await (await fetch('../src/page.js')).text();
+    const run = Function(
+      'location',
+      'return (' + source + '\n)',
+    )(new URL('https://www.zhipin.com/web/geek/jobs'));
+    const get = (action, job) => run({ action, job }).data;
+    let checks = 0,
+      clicks = 0;
+    function check(test, msg) {
+      if (!test) throw Error(msg);
+      checks++;
+    }
+    const chat = document.querySelector('.op-btn-chat'),
+      notice = document.querySelector('#notice');
+    chat.onclick = () => clicks++;
+    document.querySelector('.job-card-wrap a').onclick = (e) => e.preventDefault();
+    check(
+      run({ action: 'cards', search: { query: 'Python', city: '101210100' } }).error,
+      'changed search',
+    );
+    const jobs = get('cards');
+    check(jobs.length === 1 && jobs[0].salary === '12-20K', 'nested card / salary');
+    const job = jobs[0];
+    check(job.link.endsWith('example.html') && job.company === '测试公司', 'canonical link');
+    check(job.experience === '1-3年' && job.education === '本科', 'levels');
+    check(get('select', job), 'select card');
+    const panel = get('detail', job);
+    check(panel.detail.skills === 'Rust' && panel.detail.address === '西湖区', 'detail');
+    check(
+      panel.hr.name === '测试招聘人' && panel.hr.active === '本周活跃' && panel.hr.title === '招聘专员',
+      'hr',
+    );
+    Object.assign(job, panel);
+    const anchor = document.querySelector('.more-job-btn');
+    anchor.href = 'https://www.zhipin.com/job_detail/another.html';
+    check(
+      get('detail', job) === null && get('contact', job) === 'changed' && !clicks,
+      'stale same-title panel',
+    );
+    anchor.removeAttribute('href');
+    check(get('contact', job) === 'changed' && !clicks, 'no reliable link');
+    anchor.href = job.link;
+    const desc = document.querySelector('.desc');
+    desc.innerText = '已变化';
+    check(get('contact', job) === 'changed' && !clicks, 'stale description');
+    desc.innerText = job.detail.description;
+    chat.innerText = '继续沟通';
+    check(get('contact', job) === 'old' && !clicks, 'already contacted');
+    chat.innerText = '立即沟通';
+    notice.innerText = '登录 / 注册';
+    check(run({ action: 'contact', job }).error && !clicks, 'login');
+    notice.innerText = '请完成安全验证';
+    check(run({ action: 'contact', job }).error && !clicks, 'verify');
+    notice.innerText = '您已达到沟通上限';
+    check(get('contact', job) === 'limit' && !clicks, 'limit');
+    notice.innerText = '';
+    check(get('contact', job) === 'clicked' && clicks === 1, 'single click');
+    check(get('outcome') === 'waiting', 'no receipt');
+    notice.className = 'greet-boss-container';
+    notice.innerHTML = '<button class="cancel-btn">留在此页</button>';
+    check(get('outcome') === 'new' && clicks === 1, 'success');
+    notice.className = 'chat-block-dialog';
+    notice.innerText = '温馨提示';
+    check(get('outcome') === 'waiting', 'unrelated tip');
+    notice.innerText = '还剩30次沟通机会';
+    check(get('outcome') === 'new', 'remaining contacts tip');
+    notice.innerText = '您已达到沟通上限';
+    check(get('outcome') === 'limit', 'limit after click');
+    output.textContent = checks + ' checks passed';
+  } catch (e) {
+    output.textContent = 'FAIL: ' + e.message;
+  }
+</script>

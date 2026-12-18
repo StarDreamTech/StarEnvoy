@@ -1,0 +1,470 @@
+use crate::{engine::*, model::*, store::*};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    fs,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tempfile::TempDir;
+use url::Url;
+
+fn job(id: &str) -> Job {
+    Job {
+        title: "Python 后端".into(),
+        salary: "12-20K".into(),
+        company: "示例".into(),
+        area: "杭州".into(),
+        experience: "1-3年".into(),
+        education: "大专".into(),
+        link: format!("https://www.zhipin.com/job_detail/{id}.html"),
+        status: "未沟通".into(),
+        ..Job::default()
+    }
+}
+fn options() -> Options {
+    Options {
+        title_keywords: vec!["Python".into()],
+        max_scrolls: 1,
+        auto_contact: true,
+        ..Options::default()
+    }
+}
+fn temp() -> (TempDir, Store) {
+    let dir = TempDir::new().unwrap();
+    let store = Store::init(dir.path().join("data")).unwrap();
+    (dir, store)
+}
+#[test]
+fn monthly_salary_units_and_ranges() {
+    for (s, a, b) in [
+        ("12-20K·13薪", 12., 20.),
+        ("20K-30K", 20., 30.),
+        ("12000-17000元/月", 12., 17.),
+        ("1.5-2万", 15., 20.),
+        ("1.2万 ～ 8千", 8., 12.),
+        ("15k", 15., 15.),
+        ("1.5 W", 15., 15.),
+        ("\u{e033}\u{e031}-\u{e035}\u{e031}Ｋ", 20., 40.),
+    ] {
+        assert_eq!(salary(s), Some((a, b)), "{s}");
+    }
+    for s in [
+        "200-300元/天",
+        "面议",
+        "13薪",
+        "50万/年",
+        "500-800",
+        "3K/周",
+        "年薪40万",
+    ] {
+        assert!(salary(s).is_none(), "{s}");
+    }
+}
+#[test]
+fn salary_ceiling_is_exclusive() {
+    let j = job("a");
+    let mut o = options();
+    assert!(j.reject(&o).is_none());
+    o.salary_max_enabled = true;
+    assert!(j.reject(&o).is_some());
+    o.salary_max = 21;
+    o.salary_k = 15;
+    assert!(j.reject(&o).is_some());
+    o.salary_mode = "薪资范围包含".into();
+    assert!(j.reject(&o).is_none());
+    o.salary_max = 15;
+    assert!(o.validate().is_err());
+    o.salary_mode = "不限".into();
+    assert!(j.reject(&o).is_none());
+}
+#[test]
+fn keywords_queries_and_url_encoding() {
+    let mut o = Options {
+        query: " C++ ".into(),
+        title_keywords: vec!["c++，Python,后端\n python ".into()],
+        requirement_block_keywords: vec![" QA,QC\n \nOpenAI".into()],
+        ..options()
+    };
+    o.normalize();
+    assert_eq!(
+        o.urls()
+            .unwrap()
+            .iter()
+            .map(|q| q.0.clone())
+            .collect::<Vec<_>>(),
+        ["C++", "Python", "后端"]
+    );
+    assert!(
+        o.urls().unwrap()[0]
+            .1
+            .as_str()
+            .contains("query=C%2B%2B&city=101210100")
+    );
+    assert_eq!(o.requirement_block_keywords, ["QA,QC", "OpenAI"]);
+    let mut j = job("a");
+    assert!(j.reject(&o).is_none());
+    o.keyword_mode = "包含全部关键词".into();
+    assert!(j.reject(&o).is_some());
+    j.title = "C++ PYTHON 后端".into();
+    assert!(j.reject(&o).is_none());
+    j.detail.skills = "OpenAi".into();
+    assert_eq!(j.block_word(&o).unwrap(), "OpenAI");
+}
+#[test]
+fn education_and_experience_are_upper_bounds() {
+    let mut j = job("a");
+    let mut o = options();
+    o.experiences = vec!["1年以内".into(), "3-5年".into()];
+    assert!(j.reject(&o).is_none());
+    j.education = "博士".into();
+    assert!(j.reject(&o).is_some());
+    j.education = "学历不限".into();
+    j.experience = "经验不限".into();
+    assert!(j.reject(&o).is_none());
+    j.experience = "10年以上".into();
+    assert!(j.reject(&o).is_some());
+    o.experiences.clear();
+    assert!(j.reject(&o).is_none());
+}
+#[test]
+fn hr_status_is_recomputed_after_detail() {
+    let mut hr = Hr {
+        title: "招聘者".into(),
+        active: "半年前活跃".into(),
+        ..Hr::default()
+    };
+    let mut o = options();
+    hr.refresh();
+    assert_eq!(hr.activity_bucket, "较久活跃");
+    assert!(hr.reject(&o).is_some());
+    hr.active = "近半年活跃".into();
+    hr.refresh();
+    assert!(hr.reject(&o).is_some());
+    o.hr_activity_mode = "跳过较久活跃".into();
+    assert!(hr.reject(&o).is_none());
+    hr.title = "猎头".into();
+    hr.active = "刚刚在线".into();
+    hr.refresh();
+    assert_eq!(hr.activity_bucket, "最近活跃");
+    assert_eq!(hr.reject(&o), Some("跳过：猎头"));
+    o.skip_headhunters = false;
+    assert!(hr.reject(&o).is_none());
+}
+#[test]
+fn only_canonical_public_job_urls_are_opened() {
+    let j = job("a-B_1");
+    let mut other = j.clone();
+    other.link += "?source=first#detail";
+    assert_eq!(job_url(&other.link).unwrap().as_str(), j.link);
+    assert_eq!(j.key(), other.key());
+    for s in [
+        "file:///tmp/document",
+        "https://www.zhipin.com.evil.invalid/job_detail/a.html",
+        "https://www.zhipin.com/web/user",
+        "http://www.zhipin.com/job_detail/a.html",
+        "https://www.zhipin.com:99/job_detail/a.html",
+    ] {
+        assert!(job_url(s).is_none())
+    }
+}
+#[test]
+fn settings_do_not_rearm_auto_contact_and_runs_are_exclusive() {
+    let (_dir, store) = temp();
+    let o = options();
+    assert!(o.auto_contact);
+    store.save(&o).unwrap();
+    let read = store.load().unwrap();
+    assert_eq!(o.title_keywords, read.title_keywords);
+    assert!(!read.auto_contact);
+    assert!(!Options::default().auto_contact);
+    let guard = store.lock().unwrap();
+    assert!(store.lock().is_err());
+    drop(guard);
+    assert!(store.lock().is_ok());
+    let bad = Options {
+        contact_interval: 0,
+        ..o
+    };
+    assert!(bad.validate().is_err());
+}
+#[test]
+fn legacy_records_merge_once_preserve_details_and_ignore_bad_lines() {
+    let (dir, store) = temp();
+    let path = dir.path().join("old.jsonl");
+    let r = json!({"recorded_at":"2026-12-01T01:00:00+08:00","contacted_at":null,"status":OLD,"title":"Python",
+        "link":format!("{}?source=a",job("old").link),"hr":{"name":"测试"},"detail":{"description":"原始描述"},
+        "company_profile":{"industry":"AI"},"search":{"title_keywords":["Python"]}});
+    fs::write(&path, format!("\u{feff}{r}\ninvalid\n{r}")).unwrap();
+    assert_eq!(store.import(&path).unwrap(), (1, 1));
+    assert_eq!(store.import(&path).unwrap(), (0, 1));
+    let h = store.history().unwrap();
+    assert_eq!(h.records[0].job.detail.description, "原始描述");
+    assert_eq!(h.records[0].job.hr.name, "测试");
+    assert!(h.records[0].contacted_at.is_none());
+    assert!(store.contacted().unwrap().0.contains(&job("old").key()));
+    let mut j = job("new");
+    j.status = NEW.into();
+    store.append(&Record::new(&j, &options())).unwrap();
+    let h = store.history().unwrap();
+    assert!(h.records[0].contacted_at.is_some());
+    assert_eq!(h.records[0].search["title_keywords"], json!(["Python"]));
+}
+#[test]
+fn csv_quotes_multiline_fields_and_neutralizes_formulas() {
+    let (dir, _) = temp();
+    let path = dir.path().join("jobs.csv");
+    let mut j = job("a");
+    j.title = "=1+1".into();
+    j.detail.description = "第一行,\n第二行".into();
+    export_csv(&path, &[j]).unwrap();
+    let bytes = fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"\xEF\xBB\xBF"));
+    let mut reader = csv::Reader::from_reader(&bytes[..]);
+    let row = reader.records().next().unwrap().unwrap();
+    assert_eq!(row.len(), 22);
+    assert_eq!(&row[0], "'=1+1");
+    assert_eq!(&row[17], "第一行,\n第二行");
+}
+
+struct MockPage<'a> {
+    jobs: Vec<Job>,
+    outcome: &'static str,
+    button: &'static str,
+    description: &'static str,
+    actions: Vec<String>,
+    visits: usize,
+    stop_after_detail: Option<&'a AtomicBool>,
+}
+impl Default for MockPage<'_> {
+    fn default() -> Self {
+        Self {
+            jobs: vec![job("a"), job("b")],
+            button: "clicked",
+            outcome: "new",
+            description: "需要 Rust",
+            actions: vec![],
+            visits: 0,
+            stop_after_detail: None,
+        }
+    }
+}
+impl Page for MockPage<'_> {
+    fn navigate(&mut self, _: &Url) -> Result<()> {
+        self.visits += 1;
+        Ok(())
+    }
+    fn sleep(&self, _: u64) {}
+    fn action(&mut self, request: Value) -> Result<Value> {
+        let action = request["action"].as_str().unwrap();
+        self.actions.push(action.into());
+        Ok(match action {
+            "cards" => json!(self.jobs),
+            "select" | "scroll" => json!(true),
+            "detail" => {
+                if let Some(flag) = self.stop_after_detail {
+                    flag.store(true, Ordering::SeqCst)
+                }
+                json!({"detail":{"description":self.description,"status":"已读取"},"hr":{"active":"刚刚活跃"}})
+            }
+            "contact" => json!(self.button),
+            "outcome" if self.outcome == "error" => bail!("断开"),
+            "outcome" => json!(self.outcome),
+            _ => panic!("unexpected {action}"),
+        })
+    }
+}
+fn simulate(
+    store: &Store,
+    opt: &Options,
+    page: MockPage<'_>,
+) -> (Result<String>, Stats, Vec<String>, Vec<Job>, usize) {
+    let jobs = RefCell::new(vec![]);
+    let stop = AtomicBool::new(false);
+    let flag = page.stop_after_detail.unwrap_or(&stop);
+    let mut run = Run {
+        page,
+        opt,
+        store,
+        stop: flag,
+        stats: Stats::default(),
+        emit: &|e| {
+            if let Event::Job(j) = e {
+                jobs.borrow_mut().push(*j)
+            }
+        },
+    };
+    let result = run.execute();
+    (
+        result,
+        run.stats,
+        run.page.actions,
+        jobs.take(),
+        run.page.visits,
+    )
+}
+#[test]
+fn preview_never_contacts_and_skips_stalled_pages() {
+    let (_dir, store) = temp();
+    let o = Options {
+        auto_contact: false,
+        fetch_detail: false,
+        max_scrolls: 30,
+        ..options()
+    };
+    let (r, s, a, j, visits) = simulate(&store, &o, MockPage::default());
+    assert!(r.is_ok());
+    assert_eq!(visits, 2);
+    assert_eq!((s.scanned, s.matched, s.contacted, j.len()), (2, 2, 0, 2));
+    assert!(!a.iter().any(|s| s == "select" || s == "contact"));
+    assert!(!store.path().exists());
+}
+#[test]
+fn duplicates_across_queries_and_runs_do_not_consume_send_budget() {
+    let (_dir, store) = temp();
+    let o = Options {
+        max_contacts: 1,
+        title_keywords: vec!["Python".into(), "后端".into()],
+        ..options()
+    };
+    for id in ["a", "b"] {
+        let (r, s, a, j, _) = simulate(&store, &o, MockPage::default());
+        assert!(r.is_ok());
+        assert_eq!(s.contacted, 1);
+        assert_eq!(a.iter().filter(|s| *s == "contact").count(), 1);
+        assert_eq!(j[0].link, job(id).link);
+    }
+    let (_, s, a, _, visits) = simulate(&store, &o, MockPage::default());
+    assert_eq!((s.scanned, s.skipped, s.contacted, visits), (2, 2, 0, 2));
+    assert!(!a.iter().any(|s| s == "contact"));
+}
+#[test]
+fn interrupted_send_is_durable_and_never_replayed() {
+    let (_dir, store) = temp();
+    store.begin_contact(&job("a"), &options()).unwrap();
+    let (_, s, _, j, _) = simulate(&store, &options(), MockPage::default());
+    assert_eq!((s.skipped, s.contacted), (1, 1));
+    assert_eq!(j[0].link, job("b").link);
+    assert!(
+        store
+            .history()
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| r.job.status == UNKNOWN && r.contacted_at.is_none())
+    );
+    assert!(!store.recover().unwrap());
+}
+#[test]
+fn already_contacted_does_not_increment_new_count() {
+    let (_dir, store) = temp();
+    let (_, s, _, _, _) = simulate(
+        &store,
+        &options(),
+        MockPage {
+            button: "old",
+            ..Default::default()
+        },
+    );
+    assert_eq!((s.matched, s.contacted), (2, 0));
+    assert!(
+        store
+            .history()
+            .unwrap()
+            .records
+            .iter()
+            .all(|r| r.job.status == OLD && r.contacted_at.is_none())
+    );
+}
+#[test]
+fn ambiguous_outcome_and_limits_stop_the_whole_run() {
+    for outcome in ["limit", "waiting", "error"] {
+        let (_dir, store) = temp();
+        let (r, s, a, j, _) = simulate(
+            &store,
+            &options(),
+            MockPage {
+                outcome,
+                ..Default::default()
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!((s.scanned, s.contacted), (1, 0));
+        assert_eq!(a.iter().filter(|s| *s == "contact").count(), 1);
+        assert_eq!(
+            j[0].status,
+            if outcome == "limit" { LIMIT } else { UNKNOWN }
+        );
+        assert_eq!(
+            store.contacted().unwrap().0.len(),
+            usize::from(outcome != "limit")
+        );
+    }
+}
+#[test]
+fn detail_filters_and_missing_description_fail_closed() {
+    for description in ["需要 OpenAI", ""] {
+        let (_dir, store) = temp();
+        let o = Options {
+            fetch_detail: false,
+            requirement_block_keywords: vec!["openai".into()],
+            ..options()
+        };
+        let (_, s, a, _, _) = simulate(
+            &store,
+            &o,
+            MockPage {
+                description,
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.skipped, 2);
+        assert!(!a.iter().any(|s| s == "contact"));
+        if !description.is_empty() {
+            let h = store.history().unwrap();
+            assert_eq!(h.records[0].job.status, BLOCKED);
+            assert_eq!(h.records[0].job.detail.description, description);
+            assert!(store.contacted().unwrap().0.is_empty());
+        }
+    }
+}
+#[test]
+fn stopping_while_reading_detail_prevents_a_click() {
+    let (_dir, store) = temp();
+    let flag = AtomicBool::new(false);
+    let (r, _, a, _, _) = simulate(
+        &store,
+        &options(),
+        MockPage {
+            stop_after_detail: Some(&flag),
+            ..Default::default()
+        },
+    );
+    assert!(r.is_err());
+    assert!(!a.iter().any(|s| s == "contact"));
+    assert!(!store.path().exists());
+}
+
+#[test]
+fn history_pagination_filters_and_refreshes_after_writes() {
+    let (_dir, store) = temp();
+    let mut cache = HistoryCache::default();
+    assert_eq!(cache.get(&store, 0, "", "").unwrap().total, 0);
+    let mut records = String::new();
+    for i in 0..51 {
+        let mut j = job(&i.to_string());
+        j.status = OLD.into();
+        records.push_str(&json!(Record::new(&j, &options())).to_string());
+        records.push('\n');
+    }
+    fs::write(store.path(), records).unwrap();
+    let first = cache.get(&store, 1, "PYTHON", OLD).unwrap();
+    assert_eq!((first.page, first.total, first.records.len()), (1, 51, 50));
+    let last = cache.get(&store, 9, "", "").unwrap();
+    assert_eq!((last.page, last.records.len()), (2, 1));
+    let mut j = job("new");
+    j.hr.name = "测试招聘人".into();
+    j.status = NEW.into();
+    store.append(&Record::new(&j, &options())).unwrap();
+    assert_eq!(cache.get(&store, 1, "测试招聘", NEW).unwrap().total, 1);
+}

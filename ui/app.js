@@ -1,0 +1,448 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const form = $('filters');
+const field = (name) => form.elements.namedItem(name);
+const { invoke, Channel } = window.__TAURI__.core;
+const jobs = [];
+let records = [],
+  historyTotal = 0;
+let tab = 'filters',
+  running = false,
+  ready = false,
+  page = 1;
+let noticeTimer,
+  saveTimer,
+  renderFrame,
+  channel,
+  loadSequence = 0;
+const pageSize = 50;
+const counts = ['scanned', 'skipped', 'matched', 'contacted'];
+const send = async (cmd, args) => {
+  try {
+    return await invoke(cmd, args);
+  } catch (error) {
+    notice(String(error));
+    return undefined;
+  }
+};
+function notice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    $('notice').hidden = true;
+  }, 5000);
+}
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+}
+function choices(name, values, selected) {
+  for (const value of values) {
+    const label = element('label'),
+      input = element('input');
+    input.type = 'checkbox';
+    input.name = name;
+    input.value = value;
+    input.checked = selected.length ? selected.includes(value) : value === '不限';
+    label.append(input, element('span', value));
+    $(name).append(label);
+    input.addEventListener('change', () => {
+      const boxes = Array.from($(name).querySelectorAll('input'));
+      if (value === '不限') boxes.slice(1).forEach((b) => (b.checked = false));
+      boxes[0].checked = !boxes.slice(1).some((b) => b.checked);
+    });
+  }
+}
+function options() {
+  const data = {};
+  for (const el of form.querySelectorAll('[name]')) {
+    const k = el.name;
+    if (k === 'experiences' || k === 'educations') {
+      data[k] ??= [];
+      if (el.checked) data[k].push(el.value);
+    } else if (el.type === 'radio') {
+      if (el.checked) data[k] = el.value;
+    } else if (el.type === 'checkbox') data[k] = el.checked;
+    else if (el.type === 'number') data[k] = Number(el.value);
+    else if (el.type === 'textarea') data[k] = el.value.split('\n');
+    else data[k] = el.value;
+  }
+  return data;
+}
+function setState(title, detail, error = false) {
+  $('state').textContent = title;
+  $('state').parentElement.classList.toggle('error', error);
+  $('status').textContent = detail;
+}
+function sync() {
+  const auto = field('auto_contact').checked;
+  const required = auto || !!field('requirement_block_keywords').value.trim();
+  const unlimited = field('salary_mode').value === '不限';
+  field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
+  field('salary_max').disabled = unlimited || !field('salary_max_enabled').checked;
+  field('max_contacts').disabled = field('contact_interval').disabled = !auto;
+  field('fetch_detail').disabled = required;
+  if (required) field('fetch_detail').checked = true;
+  $('mode').textContent = auto
+    ? '只联系新岗位，结果不明时停止并保留记录。'
+    : '仅采集模式，可在岗位结果中查看详情。';
+  $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : '开始采集';
+}
+function updated() {
+  if (!ready || running) return;
+  sync();
+  setState(
+    '准备就绪',
+    field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
+  );
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 400);
+}
+async function save() {
+  if (!ready || running || !form.checkValidity()) return;
+  try {
+    await invoke('save', { options: options() });
+    $('savedText').textContent = '设置已保存在本机';
+  } catch (e) {
+    $('savedText').textContent = '保存失败';
+    notice(String(e));
+  }
+}
+function setRunning(value) {
+  running = value;
+  for (const fs of form.querySelectorAll('fieldset')) fs.disabled = value;
+  for (const id of ['login', 'clear', 'import']) $(id).disabled = value;
+  $('start').classList.toggle('stop', value);
+  $('start').disabled = false;
+  sync();
+}
+function log(text) {
+  const line = element('div');
+  line.append(
+    element('time', new Date().toLocaleTimeString('zh-CN', { hour12: false })),
+    document.createTextNode(text),
+  );
+  const el = $('entries');
+  el.append(line);
+  if (el.childElementCount > 3000) el.firstElementChild.remove();
+  if (tab === 'logs' && $('follow').checked) el.scrollTop = el.scrollHeight;
+}
+function eventReceived({ type, data }) {
+  if (type === 'log') log(data);
+  if (type === 'status') setState('采集中', data);
+  if (type === 'stats') counts.forEach((k) => ($(k).textContent = data[k]));
+  if (type === 'job') {
+    jobs.push(data);
+    renderSoon();
+  }
+  if (type === 'finished') {
+    channel = null;
+    field('auto_contact').checked = false;
+    setRunning(false);
+    setState(
+      data.error ? '任务中止' : data.message === '用户已停止' ? '已停止' : '任务结束',
+      data.message,
+      data.error,
+    );
+    log(data.message);
+    if (tab === 'history') reload();
+    else render();
+  }
+}
+async function start() {
+  clearTimeout(saveTimer);
+  const snapshot = options();
+  setRunning(true);
+  setState('正在启动', '正在检查设置和数据目录…');
+  channel = new Channel();
+  const queued = [];
+  channel.onmessage = (msg) => queued.push(msg);
+  try {
+    await invoke('start', { options: snapshot, events: channel });
+    jobs.length = 0;
+    $('entries').replaceChildren();
+    counts.forEach((k) => ($(k).textContent = '0'));
+    switchTab('results');
+    channel.onmessage = eventReceived;
+    queued.forEach(eventReceived);
+  } catch (e) {
+    channel = null;
+    setRunning(false);
+    setState('无法启动', String(e), true);
+    notice(String(e));
+  }
+}
+$('start').onclick = async () => {
+  if (running) {
+    $('start').disabled = true;
+    setState('正在停止', '等待当前操作结束并保存记录…');
+    try {
+      await invoke('stop');
+    } catch (e) {
+      $('start').disabled = false;
+      notice(String(e));
+    }
+    return;
+  }
+  if (!form.checkValidity()) {
+    switchTab('filters');
+    form.reportValidity();
+    return;
+  }
+  const o = options();
+  if (!o.auto_contact) return start();
+  $('summary').textContent =
+    o.city +
+    ' · ' +
+    o.query +
+    '，本次最多新沟通 ' +
+    o.max_contacts +
+    ' 个岗位，每次至少间隔 ' +
+    o.contact_interval +
+    ' 秒。';
+  $('confirm').returnValue = '';
+  $('confirm').showModal();
+};
+$('confirm').onclose = () => {
+  if ($('confirm').returnValue === 'run') start();
+};
+$('login').onclick = async () => {
+  $('login').disabled = $('start').disabled = true;
+  try {
+    await invoke('login');
+    notice('请在专用浏览器中完成登录，再开始采集。');
+  } catch (e) {
+    notice(String(e));
+  } finally {
+    $('login').disabled = false;
+    $('start').disabled = !ready;
+  }
+};
+function switchTab(next) {
+  tab = next;
+  for (const btn of document.querySelectorAll('[data-tab]'))
+    btn.classList.toggle('current', btn.dataset.tab === tab);
+  form.hidden = tab !== 'filters';
+  $('logs').hidden = tab !== 'logs';
+  $('list').hidden = tab !== 'results' && tab !== 'history';
+  const hist = tab === 'history';
+  $('refresh').hidden = $('import').hidden = !hist;
+  $('clear').hidden = $('export').hidden = hist;
+  $('listTitle').textContent = hist ? '沟通记录' : '岗位结果';
+  $('find').value = $('kind').value = '';
+  page = 1;
+  if (hist) {
+    records = [];
+    historyTotal = 0;
+    reload();
+  }
+  if (tab === 'logs' && $('follow').checked) $('entries').scrollTop = $('entries').scrollHeight;
+  render();
+}
+async function reload() {
+  const id = ++loadSequence;
+  const response = await send('history', { page, query: $('find').value, status: $('kind').value });
+  if (!response || id !== loadSequence || tab !== 'history') return;
+  records = response.records;
+  page = response.page;
+  historyTotal = response.total;
+  if (response.invalid) notice('已跳过 ' + response.invalid + ' 条无效历史记录');
+  if (tab === 'history') render();
+}
+const baseColumns = {
+  title: '岗位',
+  company: '公司',
+  salary: '月薪',
+  area: '地区',
+  experience: '经验',
+  education: '学历',
+  'hr.name': '招聘人',
+  status: '沟通状态',
+};
+const moreColumns = {
+  'company_profile.industry': '行业',
+  'company_profile.scale': '规模',
+  'company_profile.stage': '融资阶段',
+  'hr.title': '职务',
+  'hr.active': '活跃',
+  'hr.kind': '身份',
+  'hr.activity_bucket': '活跃级别',
+  'detail.skills': '技能',
+  'detail.description': '职位描述',
+  'detail.benefits': '福利',
+  'detail.address': '工作地址',
+  tags: '标签',
+  'detail.status': '详情状态',
+  link: '链接',
+};
+const historyColumns = {
+  recorded_at: '记录时间',
+  title: '岗位',
+  company: '公司',
+  salary: '月薪',
+  'hr.name': '招聘人',
+  'search.query': '搜索词',
+  status: '沟通状态',
+};
+const cell = (j, k) => k.split('.').reduce((obj, part) => obj?.[part], j);
+function renderSoon() {
+  if (renderFrame) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = null;
+    render();
+  });
+}
+function render() {
+  $('count').textContent = jobs.length;
+  $('count').hidden = !jobs.length;
+  if ($('list').hidden) return;
+  const hist = tab === 'history';
+  const q = $('find').value.trim().toLowerCase(),
+    status = $('kind').value;
+  const source = hist ? records : jobs;
+  const rows = hist
+    ? records
+    : source.filter(
+        (j) =>
+          j.status.includes(status) &&
+          [j.title, j.company, j.hr.name].join(' ').toLowerCase().includes(q),
+      );
+  const columns = { ...(hist ? historyColumns : baseColumns) };
+  if ($('expand').checked) Object.assign(columns, baseColumns, moreColumns);
+  const header = element('tr');
+  Object.values(columns).forEach((title) => header.append(element('th', title)));
+  document.querySelector('thead').replaceChildren(header);
+  const total = hist ? historyTotal : rows.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  page = Math.min(page, pages);
+  const frag = document.createDocumentFragment();
+  for (const j of hist ? rows : rows.slice((page - 1) * pageSize, page * pageSize)) {
+    const tr = element('tr');
+    for (const k of Object.keys(columns)) {
+      const value =
+        k === 'recorded_at' ? (j.recorded_at || '').slice(0, 19).replace('T', ' ') : cell(j, k);
+      const td = element('td', value || '—');
+      td.title = String(value || '').slice(0, 160);
+      if (k === 'status')
+        td.className = value === '已发起沟通' ? 'sent' : /待核实|上限/.test(value) ? 'alert' : '';
+      tr.append(td);
+    }
+    tr.tabIndex = 0;
+    tr.onclick = () => detail(j);
+    tr.onkeydown = (e) => {
+      if (e.key === 'Enter') detail(j);
+    };
+    frag.append(tr);
+  }
+  document.querySelector('tbody').replaceChildren(frag);
+  $('export').disabled = !source.length;
+  $('empty').hidden = !!rows.length;
+  const filtered = source.length || q || status;
+  $('empty').querySelector('b').textContent = filtered
+    ? '没有符合条件的记录'
+    : hist
+      ? '暂无沟通记录'
+      : '暂无匹配岗位';
+  $('empty').querySelector('p').textContent = filtered
+    ? '尝试其他关键词或状态。'
+    : hist
+      ? '可导入旧版的 contact_history.jsonl。'
+      : running
+        ? '正在采集，筛选过程可在采集日志中查看。'
+        : '在采集设置中调整条件并开始采集。';
+  $('prev').disabled = page <= 1;
+  $('next').disabled = page >= pages;
+  $('page').textContent = page + ' / ' + pages;
+  $('total').textContent = '共 ' + total + ' 条 · 点击一行查看详情';
+}
+function detail(j) {
+  const dlg = $('detail'),
+    body = dlg.querySelector('.body');
+  dlg.querySelector('h2').textContent = j.title + '  ·  ' + j.salary;
+  body.replaceChildren();
+  const fields = {
+    ...baseColumns,
+    ...moreColumns,
+    recorded_at: '记录时间',
+    contacted_at: '沟通时间',
+    'search.query': '搜索词',
+  };
+  for (const [key, label] of Object.entries(fields)) {
+    const value = cell(j, key);
+    if (!value || key === 'title' || key === 'salary' || key === 'link') continue;
+    const line = element('p');
+    line.append(element('b', label + '　'), document.createTextNode(value));
+    body.append(line);
+  }
+  $('openJob').disabled = !j.link;
+  $('openJob').onclick = () => send('open_job', { link: j.link });
+  dlg.showModal();
+  body.scrollTop = 0;
+}
+$('closeDetail').onclick = () => $('detail').close();
+for (const btn of document.querySelectorAll('[data-tab]'))
+  btn.onclick = () => switchTab(btn.dataset.tab);
+$('expand').oninput = renderSoon;
+let filterTimer;
+for (const id of ['find', 'kind'])
+  $(id).oninput = () => {
+    page = 1;
+    if (tab !== 'history') return renderSoon();
+    ++loadSequence;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => {
+      if (tab === 'history') reload();
+    }, 150);
+  };
+for (const id of ['prev', 'next'])
+  $(id).onclick = () => {
+    page += id === 'prev' ? -1 : 1;
+    if (tab === 'history') reload();
+    else render();
+    document.querySelector('#list .scroll').scrollTop = 0;
+  };
+$('clear').onclick = () => {
+  jobs.length = 0;
+  render();
+};
+$('clearLog').onclick = () => $('entries').replaceChildren();
+$('folder').onclick = () => send('show_folder');
+$('refresh').onclick = reload;
+$('import').onclick = async () => {
+  const result = await send('import_history');
+  if (!result) return;
+  await reload();
+  notice('新增 ' + result[0] + ' 条，忽略 ' + result[1] + ' 条无效记录，重复记录已跳过。');
+};
+$('export').onclick = async () => {
+  if (await send('export', { jobs })) notice('已导出全部岗位及详情字段');
+};
+form.onsubmit = (e) => e.preventDefault();
+form.addEventListener('input', updated);
+form.addEventListener('change', updated);
+window.addEventListener('blur', () => {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    save();
+  }
+});
+async function init() {
+  const data = await send('initial');
+  if (!data) {
+    setState('设置加载失败', '请检查数据目录中的设置文件', true);
+    return;
+  }
+  data.cities.forEach((c) => field('city').add(new Option(c, c)));
+  for (const [k, v] of Object.entries(data.options)) {
+    if (k === 'experiences' || k === 'educations') choices(k, data[k], v);
+    else if (typeof v === 'boolean') field(k).checked = v;
+    else field(k).value = Array.isArray(v) ? v.join('\n') : v;
+  }
+  ready = true;
+  sync();
+  $('start').disabled = false;
+}
+init();

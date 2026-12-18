@@ -1,0 +1,312 @@
+use crate::{
+    model::*,
+    store::{Record, Store},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+use url::Url;
+
+pub trait Page {
+    fn navigate(&mut self, url: &Url) -> Result<()>;
+    fn action(&mut self, request: Value) -> Result<Value>;
+    fn sleep(&self, ms: u64) {
+        thread::sleep(Duration::from_millis(ms))
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, Serialize)]
+pub struct Stats {
+    pub scanned: usize,
+    pub matched: usize,
+    pub contacted: usize,
+    pub skipped: usize,
+}
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    Status(String),
+    Log(String),
+    Stats(Stats),
+    Job(Box<Job>),
+    Finished { message: String, error: bool },
+}
+#[derive(Deserialize)]
+struct Panel {
+    detail: Detail,
+    hr: Hr,
+}
+
+pub struct Run<'a, P: Page> {
+    pub page: P,
+    pub opt: &'a Options,
+    pub store: &'a Store,
+    pub stop: &'a AtomicBool,
+    pub emit: &'a dyn Fn(Event),
+    pub stats: Stats,
+}
+
+impl<P: Page> Run<'_, P> {
+    fn check(&self) -> Result<()> {
+        ensure!(!self.stop.load(Ordering::SeqCst), "用户已停止");
+        Ok(())
+    }
+    fn wait(&self, ms: u64) -> Result<()> {
+        for _ in 0..ms.div_ceil(100) {
+            self.check()?;
+            self.page.sleep(100);
+        }
+        self.check()
+    }
+    fn status(&self, s: String) {
+        (self.emit)(Event::Status(s))
+    }
+    fn log(&self, s: String) {
+        (self.emit)(Event::Log(s))
+    }
+    fn report(&self) {
+        (self.emit)(Event::Stats(self.stats))
+    }
+    fn action(&mut self, request: Value) -> Result<Value> {
+        self.check()?;
+        let value = self.page.action(request)?;
+        ensure!(value != "limit", "已达到今日沟通上限，任务已停止");
+        Ok(value)
+    }
+
+    fn cards(&mut self) -> Result<Vec<Job>> {
+        for _ in 0..40 {
+            let result = self.action(json!({"action":"cards"}))?;
+            if !result.is_null() {
+                return serde_json::from_value(result).context("岗位字段格式发生变化");
+            }
+            self.wait(500)?;
+        }
+        bail!("未读取到岗位卡片，请检查登录、验证或页面布局")
+    }
+    fn detail(&mut self, job: &mut Job) -> Result<()> {
+        if job_url(&job.link).is_none()
+            || self.action(json!({"action":"select","job":job}))? != true
+        {
+            job.detail.status = "缺少可靠的岗位链接".into();
+            return Ok(());
+        }
+        for n in 0..20 {
+            self.wait(400)?;
+            let result = self.action(json!({"action":"detail","job":job}))?;
+            if result.is_null() {
+                continue;
+            }
+            let panel: Panel = serde_json::from_value(result)?;
+            if panel.detail.description.trim().is_empty() && n < 19 {
+                continue;
+            }
+            job.detail = panel.detail;
+            job.hr = panel.hr;
+            job.hr.refresh();
+            return Ok(());
+        }
+        job.detail.status = "无法确认详情对应的岗位".into();
+        Ok(())
+    }
+
+    fn contact(&mut self, job: &mut Job) -> Result<()> {
+        self.check()?;
+        self.store.begin_contact(job, self.opt)?;
+        if self.stop.load(Ordering::SeqCst) {
+            self.store.finish_contact(None)?;
+            bail!("用户已停止")
+        }
+        let reply = self.page.action(json!({"action":"contact","job":job}));
+        // After a click we still collect its receipt on cancellation, but never send another one.
+        let result = match reply {
+            Ok(v) if v == "clicked" => self.receipt(),
+            Ok(v) if v == "old" => Ok(OLD),
+            Ok(v) if v == "limit" => Ok(LIMIT),
+            Ok(v) if v == "changed" => Ok("未沟通（岗位详情变化）"),
+            Ok(v) if v == "missing" => Ok("未沟通（按钮不可用）"),
+            Ok(_) => Err(anyhow::anyhow!("无法识别网页回执")),
+            Err(e) => Err(e),
+        };
+        let status = match result {
+            Ok(s) => s,
+            Err(e) => {
+                self.log(format!("沟通结果待核实 · {e}"));
+                UNKNOWN
+            }
+        };
+        job.status = status.into();
+        let r = matches!(status, NEW | OLD | UNKNOWN).then(|| Record::new(job, self.opt));
+        self.store
+            .finish_contact(r.as_ref())
+            .context("保存沟通结果失败，请人工核实")?;
+        Ok(())
+    }
+    fn receipt(&mut self) -> Result<&'static str> {
+        for _ in 0..25 {
+            self.page.sleep(300);
+            match self.page.action(json!({"action":"outcome"}))?.as_str() {
+                Some("limit") => return Ok(LIMIT),
+                Some("new") => return Ok(NEW),
+                Some("waiting") => (),
+                _ => bail!("未知的沟通回执"),
+            }
+        }
+        bail!("未收到明确的成功回执")
+    }
+
+    fn skip(&mut self, mut job: Job, status: &str, reason: &str) -> Result<()> {
+        self.log(format!("跳过 {} · {reason}", job.title));
+        job.status = status.into();
+        self.store.append(&Record::new(&job, self.opt))?;
+        self.stats.skipped += 1;
+        Ok(())
+    }
+    fn process(&mut self, mut job: Job, known: &HashSet<String>) -> Result<()> {
+        job.hr.refresh();
+        self.log(format!(
+            "{} · {} · {} · {} · {} · {}",
+            job.title, job.company, job.salary, job.area, job.experience, job.education
+        ));
+        if let Some(reason) = job.reject(self.opt) {
+            self.stats.skipped += 1;
+            self.log(format!("跳过 {} · {reason}", job.title));
+            return Ok(());
+        }
+        if let Some(status) = job.hr.reject(self.opt) {
+            return self.skip(job, status, status);
+        }
+        let duplicate = known.contains(&job.key());
+        if duplicate && self.opt.auto_contact {
+            self.stats.skipped += 1;
+            self.log(format!("跳过 {} · 历史已沟通或待核实", job.title));
+            return Ok(());
+        }
+        if self.opt.need_detail() {
+            self.status(format!("读取详情 · {}", job.title));
+            self.detail(&mut job)?;
+            if let Some(status) = job.hr.reject(self.opt) {
+                return self.skip(job, status, status);
+            }
+            if let Some(word) = job.block_word(self.opt) {
+                return self.skip(job, BLOCKED, &format!("岗位要求命中「{word}」"));
+            }
+            if job.detail.description.trim().is_empty()
+                && (self.opt.auto_contact || !self.opt.requirement_block_keywords.is_empty())
+            {
+                self.stats.skipped += 1;
+                self.log(format!(
+                    "跳过 {} · {}，无法核实岗位要求",
+                    job.title, job.detail.status
+                ));
+                return Ok(());
+            }
+        }
+        self.check()?;
+        if duplicate {
+            job.status = "有沟通记录".into();
+        } else if self.opt.auto_contact {
+            self.status(format!("正在核对沟通对象 · {}", job.title));
+            self.contact(&mut job)?;
+        }
+        self.log(format!("{} · {}", job.title, job.status));
+        let sent = job.status == NEW;
+        let uncertain = job.status == UNKNOWN;
+        let limit = job.status == LIMIT;
+        self.stats.matched += 1;
+        self.stats.contacted += usize::from(sent);
+        (self.emit)(Event::Job(Box::new(job)));
+        self.report();
+        ensure!(!limit, "已达到今日沟通上限，任务已停止");
+        ensure!(!uncertain, "沟通结果待核实，已停止，请在 BOSS 中查看");
+        if sent && !self.full() {
+            self.status(format!(
+                "已发起沟通 · 间隔 {} 秒",
+                self.opt.contact_interval
+            ));
+            self.wait(u64::from(self.opt.contact_interval) * 1000)?;
+        }
+        Ok(())
+    }
+    fn full(&self) -> bool {
+        self.stats.matched >= self.opt.max_results as usize
+            || self.stats.contacted >= self.opt.max_contacts as usize
+    }
+
+    pub fn execute(&mut self) -> Result<String> {
+        let urls = self.opt.urls()?;
+        if self.store.recover()? {
+            self.log("上次中断的沟通已记为待核实，该岗位不会自动重发".into())
+        }
+        let (known, invalid) = self.store.contacted()?;
+        if invalid > 0 {
+            self.log(format!("有 {invalid} 条记录无法解析"));
+            ensure!(
+                !self.opt.auto_contact,
+                "历史记录损坏，无法可靠去重，请检查记录或先仅采集"
+            );
+        }
+        let mut seen = HashSet::new();
+        for (query, url) in urls {
+            self.check()?;
+            self.status(format!("等待岗位列表 · {query}"));
+            self.log(format!("搜索 {} · {query}", self.opt.city));
+            self.page.navigate(&url)?;
+            let mut stale = 0;
+            let mut reopened = false;
+            for round in 1..=self.opt.max_scrolls {
+                self.status(format!("搜索 {query} · 第 {round} 轮"));
+                let cards = self.cards()?;
+                if cards.is_empty() {
+                    self.log(format!("未找到相关岗位 · {query}"));
+                    break;
+                }
+                let before = seen.len();
+                for job in cards {
+                    self.check()?;
+                    if !seen.insert(job.key()) {
+                        continue;
+                    }
+                    self.stats.scanned = seen.len();
+                    self.process(job, &known)?;
+                    self.report();
+                    if self.full() {
+                        return Ok(if self.stats.contacted >= self.opt.max_contacts as usize {
+                            "已达到本次沟通上限"
+                        } else {
+                            "已达到匹配数量上限"
+                        }
+                        .into());
+                    }
+                }
+                if round == self.opt.max_scrolls {
+                    break;
+                }
+                stale = if before == seen.len() { stale + 1 } else { 0 };
+                if stale >= 3 {
+                    if reopened {
+                        break;
+                    }
+                    self.log(format!("列表连续三轮无新增，重新加载一次 · {query}"));
+                    self.check()?;
+                    self.page.navigate(&url)?;
+                    reopened = true;
+                    stale = 0;
+                } else {
+                    self.action(json!({"action":"scroll"}))?;
+                    self.wait(1500)?;
+                }
+            }
+        }
+        Ok(format!(
+            "采集完成，匹配 {} 个岗位，新沟通 {} 个",
+            self.stats.matched, self.stats.contacted
+        ))
+    }
+}

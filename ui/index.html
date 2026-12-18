@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>星使 / StarEnvoy</title>
+    <link rel="stylesheet" href="app.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="plane" viewBox="0 0 24 24">
+        <path d="M21.5 2.5 15 21.4 11 13l-8.5-4.1zM11 13 21.5 2.5" />
+      </symbol>
+      <symbol id="tune" viewBox="0 0 24 24">
+        <path d="M4 6h5m4 0h7M4 12h9m4 0h3M4 18h2m4 0h10" />
+        <circle cx="11" cy="6" r="2" />
+        <circle cx="15" cy="12" r="2" />
+        <circle cx="8" cy="18" r="2" />
+      </symbol>
+      <symbol id="case" viewBox="0 0 24 24">
+        <rect x="2" y="7" width="20" height="14" rx="2" />
+        <path d="M8 7V4q0-1 1-1h6q1 0 1 1v3M2 12q10 4 20 0m-10 1v3" />
+      </symbol>
+      <symbol id="clock" viewBox="0 0 24 24">
+        <path d="M3 4v5h5m-5 0a9.5 9.5 0 1 1 .5 7M12 7v5l3 2" />
+      </symbol>
+      <symbol id="logs" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="2" />
+        <path d="m7 8 4 4-4 4m6 0h4" />
+      </symbol>
+      <symbol id="loginIcon" viewBox="0 0 24 24">
+        <path d="M11 4h8q2 0 2 2v12q0 2-2 2h-8m-8-8h12M10 7l5 5-5 5" />
+      </symbol>
+      <symbol id="search" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="m15.5 15.5 5 5" />
+      </symbol>
+      <symbol id="folder" viewBox="0 0 24 24">
+        <path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20" />
+      </symbol>
+      <symbol id="check" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="m8 12 3 3 5-6" />
+      </symbol>
+      <symbol id="msg" viewBox="0 0 24 24">
+        <path d="M21 11c0 5-4 8-9 8H9l-6 2 1.5-5A8 8 0 0 1 3 11c0-5 4-8 9-8s9 3 9 8Z" />
+        <path d="M8 11h.1m3.9 0h.1m3.9 0h.1" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="bar">
+        <div class="brand">
+          <span
+            ><svg><use href="#plane" /></svg></span
+          >星使 <small>StarEnvoy</small>
+        </div>
+        <nav aria-label="任务">
+          <button data-tab="filters" class="current">
+            <svg><use href="#tune" /></svg>采集设置
+          </button>
+          <button data-tab="results">
+            <svg><use href="#case" /></svg>岗位结果<span id="count" hidden></span>
+          </button>
+          <button data-tab="history">
+            <svg><use href="#clock" /></svg>沟通记录
+          </button>
+          <button data-tab="logs">
+            <svg><use href="#logs" /></svg>采集日志
+          </button>
+        </nav>
+        <button id="login">
+          <svg><use href="#loginIcon" /></svg>登录 BOSS
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="overview">
+        <div class="state">
+          <strong id="state">准备就绪</strong>
+          <div id="status" role="status">仅采集岗位，不会发起沟通</div>
+        </div>
+        <div class="meters">
+          <div><small>已读取</small><b id="scanned">0</b></div>
+          <div><small>已跳过</small><b id="skipped">0</b></div>
+          <div><small>已匹配</small><b id="matched">0</b></div>
+          <div><small>新沟通</small><b id="contacted">0</b></div>
+        </div>
+        <button class="primary" id="start" disabled>
+          <svg><use href="#plane" /></svg><span>开始采集</span>
+        </button>
+      </section>
+      <form id="filters" class="panel" autocomplete="off">
+        <fieldset>
+          <h2>
+            <svg><use href="#search" /></svg>搜索目标
+          </h2>
+          <div class="row target">
+            <label>工作城市<select name="city"></select></label>
+            <label
+              >搜索词<input name="query" type="text" required maxlength="100" placeholder="输入职位名称"
+            /></label>
+          </div>
+          <div>
+            <div class="line">
+              <label for="keywords">岗位名称关键词</label>
+              <div class="segment">
+                <label
+                  ><input type="radio" name="keyword_mode" value="包含任一关键词" /><span
+                    >任一</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="keyword_mode" value="包含全部关键词" /><span
+                    >全部</span
+                  ></label
+                >
+              </div>
+            </div>
+            <textarea
+              id="keywords"
+              name="title_keywords"
+              rows="4"
+              placeholder="例如 Python，全栈开发"
+            ></textarea>
+            <p>每行一个或逗号分隔，也会依次作为搜索词。</p>
+          </div>
+          <div>
+            <label for="block">职位要求排除词 <small>选填</small></label>
+            <textarea
+              id="block"
+              name="requirement_block_keywords"
+              rows="3"
+              placeholder="每行一个，例如&#10;外包&#10;夜班"
+            ></textarea>
+            <p>描述、技能或福利命中任一词就跳过。</p>
+          </div>
+        </fieldset>
+        <fieldset>
+          <h2>
+            <svg><use href="#case" /></svg>岗位要求
+          </h2>
+          <div>
+            <label for="salary">月薪条件</label>
+            <div class="row salary">
+              <select id="salary" name="salary_mode">
+                <option>最低薪资不低于</option>
+                <option>薪资范围包含</option>
+                <option>不限</option>
+              </select>
+              <div class="unit">
+                <input
+                  type="number"
+                  name="salary_k"
+                  min="1"
+                  max="200"
+                  required
+                  aria-label="目标月薪"
+                /><span>K/月</span>
+              </div>
+            </div>
+            <div class="row salary ceiling">
+              <label class="check"
+                ><input type="checkbox" name="salary_max_enabled" />排除最高薪资 ≥</label
+              >
+              <div class="unit">
+                <input
+                  type="number"
+                  name="salary_max"
+                  min="1"
+                  max="200"
+                  required
+                  aria-label="排除薪资上限"
+                /><span>K/月</span>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label>工作经验 <small>可多选</small></label>
+            <div class="chips" id="experiences"></div>
+          </div>
+          <div>
+            <label>学历要求 <small>可多选</small></label>
+            <div class="chips" id="educations"></div>
+            <p>岗位要求不高于所选档位即可匹配。</p>
+          </div>
+        </fieldset>
+        <fieldset>
+          <h2>
+            <svg><use href="#msg" /></svg>采集与沟通
+          </h2>
+          <div class="line">
+            <label for="active">招聘人活跃度</label
+            ><select id="active" name="hr_activity_mode">
+              <option>仅最近活跃</option>
+              <option>跳过较久活跃</option>
+              <option>不限</option>
+            </select>
+          </div>
+          <div class="line switches">
+            <label class="toggle"
+              ><input type="checkbox" name="skip_headhunters" /><span></span>跳过猎头</label
+            >
+            <label class="toggle"
+              ><input type="checkbox" name="fetch_detail" /><span></span>读取详情</label
+            >
+          </div>
+          <div class="row">
+            <label
+              >匹配上限
+              <div class="unit">
+                <input type="number" name="max_results" min="1" max="1000" required /><span>个</span>
+              </div></label
+            >
+            <label
+              >每词滚动轮数
+              <div class="unit">
+                <input type="number" name="max_scrolls" min="1" max="100" required /><span>轮</span>
+              </div></label
+            >
+          </div>
+          <div class="contact">
+            <label class="line"
+              ><b>匹配后自动沟通</b
+              ><span class="toggle"><input type="checkbox" name="auto_contact" /><span></span></span
+            ></label>
+            <p id="mode">仅采集模式，可在岗位结果中查看详情。</p>
+            <div class="row">
+              <label
+                >本次沟通上限
+                <div class="unit">
+                  <input type="number" name="max_contacts" min="1" max="1000" required /><span>个</span>
+                </div></label
+              >
+              <label
+                >沟通间隔
+                <div class="unit">
+                  <input type="number" name="contact_interval" min="3" max="300" required /><span
+                    >秒</span
+                  >
+                </div></label
+              >
+            </div>
+          </div>
+        </fieldset>
+      </form>
+      <section id="list" class="panel" hidden>
+        <div class="toolbar">
+          <h2 id="listTitle">岗位结果</h2>
+          <input
+            type="search"
+            id="find"
+            placeholder="搜索岗位、公司、招聘人…"
+            aria-label="搜索岗位和记录"
+          />
+          <select id="kind" aria-label="筛选状态">
+            <option value="">全部状态</option>
+            <option>已发起沟通</option>
+            <option>此前已沟通</option>
+            <option>有沟通记录</option>
+            <option>待核实</option>
+            <option>未沟通</option>
+            <option>跳过</option>
+          </select>
+          <div class="grow"></div>
+          <label class="check"><input type="checkbox" id="expand" />全部列</label>
+          <button id="import">导入旧记录</button><button id="refresh">刷新</button>
+          <button id="clear">清空结果</button><button id="export" class="primary">导出 CSV</button>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <div id="empty" class="empty">
+            <svg><use href="#case" /></svg><b></b>
+            <p></p>
+          </div>
+        </div>
+        <div class="pager">
+          <span id="total"></span>
+          <div class="grow"></div>
+          <button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button>
+        </div>
+      </section>
+      <section id="logs" class="panel" hidden>
+        <div class="toolbar">
+          <h2>采集日志</h2>
+          <div class="grow"></div>
+          <label class="check"><input type="checkbox" id="follow" checked />跟随最新</label
+          ><button id="clearLog">清空日志</button>
+        </div>
+        <div id="entries" class="scroll"></div>
+      </section>
+      <footer>
+        <span id="saved"
+          ><svg><use href="#check" /></svg><span id="savedText">设置自动保存在本机</span></span
+        >
+        <div class="grow"></div>
+        <button id="folder">
+          <svg><use href="#folder" /></svg>数据目录</button
+        ><small>v2.0.0</small>
+      </footer>
+    </main>
+    <dialog id="confirm">
+      <h2>确认开启自动沟通</h2>
+      <p id="summary"></p>
+      <p>
+        星使将点击 BOSS
+        的「立即沟通」，请确认当前登录账号和筛选条件。遇到平台限制或无法确认的回执会自动停止。
+      </p>
+      <form method="dialog">
+        <button value="cancel" autofocus>返回设置</button
+        ><button value="run" class="primary">开始自动沟通</button>
+      </form>
+    </dialog>
+    <dialog id="detail">
+      <div class="line">
+        <h2></h2>
+        <button id="closeDetail" aria-label="关闭">关闭</button>
+      </div>
+      <div class="body"></div>
+      <button id="openJob" class="primary">在浏览器中打开岗位</button>
+    </dialog>
+    <div id="notice" role="alert" hidden></div>
+  </body>
+</html>
