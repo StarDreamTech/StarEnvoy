@@ -132,21 +132,9 @@ h2,
   white-space: nowrap;
   letter-spacing: 0.4px;
 }
-.brand span {
-  width: 35px;
-  height: 35px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: linear-gradient(140deg, #183e59, #0f2c43);
-  color: #61edd0;
-}
-.brand svg {
-  width: 23px;
-  height: 23px;
-  fill: #19ab9e;
-  stroke: white;
-  stroke-width: 1.4;
+.brand img {
+  /* The SVG includes the Dock icon's transparent safe area. */
+  margin: -4px;
 }
 .brand small {
   font-size: 13px;

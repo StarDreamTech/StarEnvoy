@@ -1,3 +1,5 @@
+<img src="assets/app-icon.png" alt="星使应用图标" width="104" height="104" />
+
 # 星使 / StarEnvoy
 
 星使用 Rust 和 Tauri 2 实现 BOSS 直聘岗位筛选与沟通。可以只收集匹配岗位，也可以在确认条件后，由星使点击符合要求的新岗位上的「立即沟通」。应用沿用网站的打招呼方式，不会另发自定义消息。
@@ -44,3 +46,7 @@ cargo clippy --locked --all-targets -- -D warnings
 浏览器交互测试使用 `tests/page.html` 内的模拟卡片和计数器。把 `tests/page.html` 与 `src/page.js` 按相同相对路径放入独立的本地静态服务目录，打开 `/tests/page.html` 查看检查结果。该测试无需账号，不会发起真实沟通。BOSS 页面结构可能更新，相关选择器集中在 `src/page.js`。
 
 旧版 Python 入口 `main.py` 和对应的 uv 文件保留供回退。
+
+### 更新图标
+
+窗口左上角直接使用 [SVG 母版](ui/brand.svg)。修改母版后，按 [图标生成脚本](scripts/render-icons.cjs) 开头的两条命令重新导出 `assets/app-icon.png` 和 `assets/logo.png`，再运行 `./scripts/package-macos.sh`。小图版本放大了四芒星，用于 16 和 32 像素的系统图标以及旧版窗口。只有重新导出 PNG 时需要 Node.js。

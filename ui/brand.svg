@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>StarEnvoy · 星使</title>
+  <defs>
+    <path id="tile" d="M387 100H637C737 100 787 100 841 136C860 149 875 164 888 183C924 237 924 287 924 387V637C924 737 924 787 888 841C875 860 860 875 841 888C787 924 737 924 637 924H387C287 924 237 924 183 888C164 875 149 860 136 841C100 787 100 737 100 637V387C100 287 100 237 136 183C149 164 164 149 183 136C237 100 287 100 387 100Z"/>
+    <linearGradient id="sky" x1=".28" y1="0" x2=".75" y2="1">
+      <stop stop-color="#12406C"/><stop offset=".55" stop-color="#092043"/><stop offset="1" stop-color="#081737"/>
+    </linearGradient>
+    <radialGradient id="aurora" cx=".05" cy="1.04" r=".88">
+      <stop stop-color="#02D7C7"/><stop offset=".48" stop-color="#048E9D" stop-opacity=".64"/><stop offset="1" stop-color="#08406D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blue" cx="1.01" cy="-.04" r=".81">
+      <stop stop-color="#008FBD"/><stop offset=".57" stop-color="#1162A4" stop-opacity=".32"/><stop offset="1" stop-color="#0B3F9C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#CBF9FF" stop-opacity=".65"/><stop offset=".24" stop-color="#C5FFFF" stop-opacity=".13"/><stop offset=".6" stop-color="#E0FFFF" stop-opacity=".05"/><stop offset="1" stop-color="#80EEE6" stop-opacity=".28"/>
+    </linearGradient>
+    <linearGradient id="paper" gradientUnits="userSpaceOnUse" x1="468" y1="351" x2="515" y2="507">
+      <stop stop-color="white"/><stop offset=".52" stop-color="#E2F9FF"/><stop offset="1" stop-color="#97CFFB"/>
+    </linearGradient>
+    <linearGradient id="wing" x1=".88" y1=".05" x2=".32" y2=".84">
+      <stop stop-color="#DAFFFD"/><stop offset=".3" stop-color="#98FFE8"/><stop offset=".7" stop-color="#22EBC1"/><stop offset="1" stop-color="#03B3B2"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".85" y1=".12" x2=".11" y2=".94">
+      <stop stop-color="#B0F3FF"/><stop offset=".66" stop-color="#137BDF"/><stop offset="1" stop-color="#0F779F"/>
+    </linearGradient>
+    <linearGradient id="under" x1=".3" y1=".22" x2=".57" y2=".8">
+      <stop stop-color="#09348A"/><stop offset="1" stop-color="#41D3EA"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#FFC85B" stop-opacity=".5"/><stop offset=".42" stop-color="#68C2FC" stop-opacity=".14"/><stop offset="1" stop-color="#48DAFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="spark" x2=".1" y2="1">
+      <stop stop-color="#FFF8CA"/><stop offset="1" stop-color="#FFCC64"/>
+    </linearGradient>
+    <filter id="blur" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="19"/>
+    </filter>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <path id="plane" d="M228 486C199 474 201 453 230 442L774 237C805 226 821 241 812 273L674 766C666 796 646 803 620 782L517 696L391 754Q370 763 371 740L379 550Z"/>
+    <clipPath id="paperMask"><use xlink:href="#plane"/></clipPath>
+    <linearGradient id="light" x1=".12" y1=".19" x2=".86" y2=".74">
+      <stop stop-color="white" stop-opacity=".8"/><stop offset="1" stop-color="#BCF4FF" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".75" y1=".18" x2=".28" y2=".89">
+      <stop stop-color="#E2FFFB"/><stop offset="1" stop-color="#58F8F4"/>
+    </linearGradient>
+  </defs>
+  <!-- Continuous rounded corners with a transparent macOS safe area. -->
+  <use xlink:href="#tile" transform="translate(0 13)" fill="#021329" opacity=".24" filter="url(#blur)"/>
+  <use xlink:href="#tile" fill="url(#sky)"/>
+  <use xlink:href="#tile" fill="url(#blue)"/>
+  <use xlink:href="#tile" fill="url(#aurora)"/>
+  <use xlink:href="#tile" fill="none" stroke="url(#edge)" stroke-width="5" transform="translate(3.1 3.1) scale(.994)"/>
+  <g id="star" transform="translate(294 272) scale(.9) translate(-310 -286)">
+    <circle cx="310" cy="286" r="180" fill="url(#halo)"/>
+    <path d="M304 201Q310 178 316 201C332 263 335 264 391 280Q411 286 391 292C335 308 332 309 316 371Q310 394 304 371C288 309 285 308 229 292Q209 286 229 280C285 264 288 263 304 201Z" fill="url(#spark)"/>
+  </g>
+  <use xlink:href="#plane" transform="translate(0 35)" opacity=".5" fill="#021233" filter="url(#blur)"/>
+  <use xlink:href="#plane" transform="translate(0 8)" opacity=".36" fill="#021226" filter="url(#soft)"/>
+  <!-- All four paper folds share one outer silhouette. -->
+  <g clip-path="url(#paperMask)">
+    <path d="M344 491L821 225L697 504L346 788Z" fill="url(#fold)"/>
+    <path d="M174 466L379 550L814 228L809 170H165Z" fill="url(#paper)"/>
+    <path d="M367 775L432 613L591 686L425 825H355Z" fill="url(#under)"/>
+    <path d="M432 613L814 228L899 243L708 843H667.5Z" fill="url(#wing)"/>
+    <path d="M432 613L814 228L444 613L517 696Z" fill="url(#light)"/>
+    <path d="M199 474L379 550L814 228L378 542Z" fill="#CDF8FF" opacity=".53"/>
+    <path d="M812 268L680 795L640 795Q662 784 666 754Z" fill="url(#rim)" opacity=".78"/>
+    <use xlink:href="#plane" stroke="url(#light)" stroke-width="6" fill="none"/>
+  </g>
+</svg>

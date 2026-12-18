@@ -6,9 +6,14 @@ target="${CARGO_TARGET_DIR:-target}/release"
 bundle="dist/StarEnvoy.app"
 icons="$target/StarEnvoy.iconset"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$icons"
+render_icon_size() {
+  local size="$1" output="$2" source="assets/app-icon.png"
+  if (( size <= 32 )); then source="assets/logo.png"; fi
+  sips -z "$size" "$size" "$source" --out "$output" >/dev/null
+}
 for n in 16 32 128 256 512; do
-  sips -z "$n" "$n" assets/app-icon.png --out "$icons/icon_${n}x${n}.png" >/dev/null
-  sips -z "$((n*2))" "$((n*2))" assets/app-icon.png --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
+  render_icon_size "$n" "$icons/icon_${n}x${n}.png"
+  render_icon_size "$((n*2))" "$icons/icon_${n}x${n}@2x.png"
 done
 iconutil -c icns "$icons" -o "$bundle/Contents/Resources/StarEnvoy.icns"
 install -m 0755 "$target/starenvoy" "$bundle/Contents/MacOS/starenvoy"
