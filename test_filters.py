@@ -221,72 +221,103 @@ def test_multiple_requirement_choices_are_or_matched() -> None:
     assert not job_matches(job, options(experiences=("1年以内", "1-3年"), educations=("本科",)))
 
 
-def test_contact_actions() -> None:
-    class Button:
-        def __init__(self, text: str) -> None:
-            self.text = text
-            self.clicked = False
+class ContactPage:
+    def __init__(self, *states: str, label="立即沟通", selected=True) -> None:
+        self.states = iter(states)
+        self.text = label
+        self.selected = selected
+        self.clicks = 0
+        self.checks = []
 
-        def click(self) -> None:
-            self.clicked = True
+    def ele(self, selector: str, **kwargs):
+        assert selector == "css:.op-btn-chat"
+        return self
 
-    class Page:
-        def __init__(
-            self,
-            selected: bool,
-            button: Button,
-            stay_button: Button | None = None,
-            tip: str = "",
-        ) -> None:
-            self.selected = selected
-            self.button = button
-            self.stay_button = stay_button
-            self.tip = tip
+    def click(self):
+        self.clicks += 1
 
-        def run_js(self, _script: str, *args: object) -> object:
-            if not args:
-                tip = self.tip
-                self.tip = ""
-                return tip
-            return self.selected
+    def run_js(self, script, *args):
+        if script == main.CONTACT_DIALOG_SCRIPT:
+            self.checks.append(args)
+            return next(self.states, "clear")
+        return self.selected
 
-        def ele(self, selector: str, **_kwargs: object) -> Button | None:
-            if "greet-boss-container" in selector:
-                return self.stay_button
-            return self.button
 
-    job = Job("Python后端", "12-20K", "杭州", "3-5年", "本科", "示例科技", "", "https://example.com/job")
-    main.time.sleep = lambda _seconds: None
-    new_button = Button("立即沟通")
-    stay_button = Button("留在此页")
-    assert JobWorker._contact(Page(True, new_button, stay_button), job) == "已发起沟通"
-    assert new_button.clicked
-    assert stay_button.clicked
-    tip_button = Button("立即沟通")
-    assert (
-        JobWorker._contact(
-            Page(True, tip_button, tip="温馨提示\n您今天已与120位BOSS沟通，还剩30次沟通机会哦\n好"),
-            job,
-        )
-        == "已发起沟通"
-    )
-    assert tip_button.clicked
-    limit_button = Button("立即沟通")
-    assert (
-        JobWorker._contact(
-            Page(True, limit_button, tip="您已达到沟通上限\n您今天已与150位BOSS沟通，休息一下，明天再来吧~\n确定"),
-            job,
-        )
-        == CONTACT_LIMIT_STATUS
-    )
-    assert limit_button.clicked
-    no_stay_button = Button("立即沟通")
-    assert JobWorker._contact(Page(True, no_stay_button), job) == "未完成（未出现沟通结果弹窗）"
-    assert no_stay_button.clicked
-    old_button = Button("继续沟通")
-    assert JobWorker._contact(Page(True, old_button), job) == "此前已沟通"
-    assert not old_button.clicked
-    assert JobWorker._contact(Page(False, new_button), job) == "未找到岗位卡片"
+def test_contact_actions(monkeypatch):
+    monkeypatch.setattr(main.time, "sleep", lambda seconds: None)
+    job = Job("测试岗位", link="https://example.com/job")
+    for states, expected in [
+        (("clear", "stay", "sent", "clear"), "已发起沟通"),
+        (("clear", "ack", "clear"), "已发起沟通"),
+        (("clear", "limit"), CONTACT_LIMIT_STATUS),
+        (("clear",), "沟通结果待核实"),
+    ]:
+        page = ContactPage(*states)
+        worker = JobWorker(options())
+        assert worker._contact(page, job) == expected
+        assert page.clicks == 1
+        assert worker._stop_requested == (expected == "沟通结果待核实")
+
+    for page, expected in [
+        (ContactPage(label="继续沟通"), "此前已沟通"),
+        (ContactPage(selected=False), "未找到岗位卡片"),
+        (ContactPage("sent"), "未沟通（已有弹窗）"),
+        (ContactPage("limit"), CONTACT_LIMIT_STATUS),
+    ]:
+        assert JobWorker(options())._contact(page, job) == expected
+        assert not page.clicks
+
+
+def test_waits_for_both_dialogs_without_reclicking(monkeypatch):
+    monkeypatch.setattr(main.time, "sleep", lambda seconds: None)
+    page = ContactPage("ack", "quota", "stay", "sent", "clear")
+    worker = JobWorker(options())
+    assert worker._wait_for_receipt(page) == "已发起沟通"
+    assert not worker._stop_requested
+    assert page.checks == [
+        (False, False), (False, True), (False, True), (True, True), (True, True),
+    ]
+
+
+def test_stop_after_click_does_not_retry_or_advance(monkeypatch):
+    worker = JobWorker(options())
+    page = ContactPage("clear", "stay", "clear")
+    monkeypatch.setattr(main.time, "sleep", lambda seconds: worker.stop())
+    assert worker._contact(page, Job("测试岗位")) == "已发起沟通"
+    assert worker._stop_requested and page.clicks == 1
+    assert "未确认弹窗关闭" in worker._stop_reason
+
+
+def test_next_job_starts_only_after_receipt_closes(monkeypatch):
+    monkeypatch.setattr(main.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(main, "boss_browser_options", lambda: None)
+    for stuck in (False, True):
+        tail = ["sent"] * 40 if stuck else ["sent", "clear", "clear", "stay", "clear"]
+        page = ContactPage("clear", "stay", *tail)
+        worker = JobWorker(options(title_keywords=(), fetch_detail=False, max_results=2))
+        history = []
+        events = []
+        monkeypatch.setattr(main, "append_contact_history",
+                            lambda job, opts: history.append(job.contact_status))
+        monkeypatch.setattr(main, "record_skipped_job", lambda *args: events.append("skip"))
+        monkeypatch.setattr(main, "Chromium", lambda **kwargs: page)
+        monkeypatch.setattr(page, "new_tab", lambda url: page, raising=False)
+        monkeypatch.setattr(worker, "_login_required", lambda page: False)
+        monkeypatch.setattr(worker, "_wait_for_cards", lambda page: True)
+        monkeypatch.setattr(worker, "_read_cards", lambda page: [
+            {"title": "Python", "company": "示例", "salary": "12-20K", "link": str(i),
+             "education": "本科", "experience": "3-5年"}
+            for i in (1, 2)
+        ])
+        monkeypatch.setattr(worker, "_wait_contact_interval",
+                            lambda: events.append(("interval", page.clicks)))
+        worker.failed.connect(lambda message: events.append(("failed", message)))
+        worker.completed.connect(lambda count: events.append(("done", count)))
+        worker.run()
+        assert events == ([("done", 1)] if stuck else [("interval", 1), ("done", 2)])
+        assert page.clicks == (1 if stuck else 2)
+        assert history == ["已发起沟通"] * page.clicks
+        assert worker._stop_requested == stuck
 
 
 def test_login_required_detection() -> None:
@@ -480,7 +511,9 @@ def test_skipped_requirement_history_keeps_detail_and_keywords() -> None:
         assert record["search"]["requirement_block_keywords"] == ["openai"]
 
 
-def test_main_window_initializes() -> None:
+def test_main_window_initializes(monkeypatch, tmp_path) -> None:
+    settings = main.QSettings(str(tmp_path / "test.ini"), main.QSettings.IniFormat)
+    monkeypatch.setattr(main, "QSettings", lambda *args: settings)
     app = QApplication.instance() or QApplication([])
     window = main.MainWindow()
     assert window.table.columnCount() == len(window.HEADERS)

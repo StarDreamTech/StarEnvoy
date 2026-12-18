@@ -113,6 +113,7 @@ CONTACT_STATUS_COLORS = {
 }
 PROJECT_DIR = Path(__file__).resolve().parent
 LOGO_PATH = PROJECT_DIR / "assets" / "logo.png"
+CONTACT_DIALOG_SCRIPT = (PROJECT_DIR / "contact_dialog.js").read_text(encoding="utf-8").strip()
 CONTACT_HISTORY_PATH = PROJECT_DIR / "data" / "contact_history.jsonl"
 BROWSER_PORT_PATH = PROJECT_DIR / "data" / "browser_port.txt"
 BROWSER_USER_DATA_PATH = PROJECT_DIR / "data" / "browser_user_data"
@@ -705,6 +706,8 @@ class JobWorker(QThread):
                         self.log_message.emit(f"[读取失败] 本轮跳过：{exc}")
                         cards = []
                     for data in cards:
+                        if self._stop_requested:
+                            break
                         raw_salary = data.get("salary", "")
                         job = build_job(data)
                         identity = job.link or f"{job.title}|{job.company}|{job.salary}"
@@ -764,6 +767,8 @@ class JobWorker(QThread):
                                 except OSError as exc:
                                     self.log_message.emit(f"[记录失败] {exc}")
                                 continue
+                        if self._stop_requested:
+                            break
                         if self.options.auto_contact:
                             self.status_changed.emit(
                                 f"匹配 {job.title}，正在发起沟通..."
@@ -796,6 +801,8 @@ class JobWorker(QThread):
                             break
                         if self.options.auto_contact and job.contact_status == "已发起沟通":
                             self._wait_contact_interval()
+                    if self._stop_requested:
+                        break
                     self.status_changed.emit(
                         f"已读取 {len(seen)} 个岗位，匹配 {matched} 个（{query} 第 {round_number + 1} 轮）"
                     )
@@ -989,35 +996,12 @@ return true;
                 return
             time.sleep(0.5)
 
-    @staticmethod
-    def _close_contact_tip(page: object) -> str:
-        try:
-            return str(page.run_js(r"""
-const text = (document.body?.innerText || '').trim();
-if (!/(温馨提示|您已达到沟通上限|达到沟通上限|沟通机会|明天再来)/.test(text)) return '';
-const visible = node => node.offsetParent !== null || node.getClientRects().length > 0;
-const clickNode = node => {
-  const target = node.closest('button,a,[role="button"],[class*="btn"],[class*="button"]') || node;
-  target.scrollIntoView?.({block: 'center', inline: 'center'});
-  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
-    target.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window}));
-  }
-  target.click?.();
-};
-const dialog = document.querySelector('.chat-block-dialog');
-const button = dialog?.querySelector('.sure-btn,.default-btn')
-  || Array.from(document.querySelectorAll('button,a,[role="button"],[class*="btn"],[class*="button"],span,div'))
-  .filter(visible)
-  .find(node => /^(好|确定|知道了)$/.test((node.innerText || '').trim().replace(/\s+/g, '')));
-if (!button) return '';
-clickNode(button);
-return text;
-""") or "")
-        except Exception:
-            return ""
+    def _stop_for_dialog(self, reason: str) -> None:
+        self._stop_requested = True
+        self._stop_reason = reason
+        self.log_message.emit(f"[停止] {reason}")
 
-    @staticmethod
-    def _contact(page: object, job: Job) -> str:
+    def _contact(self, page: object, job: Job) -> str:
         selected = page.run_js(
             r"""
 const targetUrl = arguments[0];
@@ -1044,23 +1028,46 @@ return true;
         if "立即沟通" not in label:
             return f"未沟通（{label or '按钮不可用'}）"
 
+        if self._stop_requested:
+            return "已停止"
+        # 已存在的回执不能算作本次发送成功。传入两个 True 只检查，不点击。
+        before = page.run_js(CONTACT_DIALOG_SCRIPT, True, True)
+        if before == "limit":
+            return CONTACT_LIMIT_STATUS
+        if before != "clear":
+            self._stop_for_dialog("有未处理的沟通弹窗，请先检查浏览器。")
+            return "未沟通（已有弹窗）"
+        if self._stop_requested:
+            return "已停止"
         button.click()
-        for _ in range(8):
-            time.sleep(0.3)
-            tip = JobWorker._close_contact_tip(page)
-            if tip:
-                if re.search(r"达到.*上限|已达上限|次数不足|机会不足|用完", tip):
-                    return CONTACT_LIMIT_STATUS
+        return self._wait_for_receipt(page)
+
+    def _wait_for_receipt(self, page: object) -> str:
+        stayed = acknowledged = sent = False
+        for _ in range(40):
+            time.sleep(0.25)
+            try:
+                state = page.run_js(CONTACT_DIALOG_SCRIPT, stayed, acknowledged)
+            except Exception as exc:
+                self.log_message.emit(f"[回执读取失败] {exc}")
+                break
+            if state == "limit":
+                return CONTACT_LIMIT_STATUS
+            if state == "clear" and sent:
+                self.log_message.emit("[沟通] 已确认发送，弹窗已关闭。")
                 return "已发起沟通"
-            stay_button = page.ele("css:.greet-boss-container .cancel-btn", timeout=1)
-            if stay_button:
-                stay_label = stay_button.text.strip()
-                if "留在此页" not in stay_label:
-                    return f"未完成（弹窗按钮为 {stay_label or '空'}）"
-                stay_button.click()
-                time.sleep(1)
-                return "已发起沟通"
-        return "未完成（未出现沟通结果弹窗）"
+            if state in {"stay", "sent", "ack", "quota"}:
+                sent = True
+                # 弹窗关闭有动画，等待其消失，避免在同一个按钮上重复点击。
+                stayed |= state == "stay"
+                acknowledged |= state == "ack"
+            if self._stop_requested:
+                break
+        if sent:
+            self._stop_for_dialog("已发送，未确认弹窗关闭，请在浏览器中检查。")
+            return "已发起沟通"
+        self._stop_for_dialog("未确认发送结果，请先在 BOSS 中核实，避免重复发送。")
+        return "沟通结果待核实"
 
 
 class LoginWorker(QThread):
@@ -1856,6 +1863,9 @@ class MainWindow(QMainWindow):
                 "已停止采集",
                 "已达到今日沟通上限，BossPilot 已自动停止采集。",
             )
+            return
+        if self.worker and self.worker._stop_reason:
+            self._set_status(f"已停止：{self.worker._stop_reason}", "error")
             return
         self._set_status(f"采集完成，共匹配 {count} 个岗位。", "success")
 

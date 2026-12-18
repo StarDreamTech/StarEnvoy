@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BossPilot 离线弹窗回归</title>
+<button id="external">留在此页</button>
+<div id="fixture"></div>
+<output></output>
+<script src="./contact_dialog.js"></script>
+<script>
+const box = document.getElementById('fixture');
+const result = document.querySelector('output');
+const clicks = [];
+document.addEventListener('click', e => clicks.push(e.target.closest('[id]').id));
+let checks = 0;
+function check(ok, name) {
+  if (!ok) throw Error(name + ' ' + JSON.stringify(clicks));
+  checks++;
+}
+try {
+  const choices = '<button id="stay"><span> 留在此页 </span></button><button id="chat">继续沟通</button>';
+  box.innerHTML = '<section><h2>已向 BOSS 发送消息</h2><p>测试问候</p><footer>' + choices + '</footer></section>';
+  check(contactDialog(true, true) === 'sent' && !clicks.length, 'only inspect');
+  check(contactDialog(false, false) === 'stay' && clicks.join() === 'stay', 'new markup');
+  check(contactDialog(true, false) === 'sent' && clicks.length === 1, 'closing animation');
+  box.firstChild.hidden = true;
+  check(contactDialog(true, false) === 'clear', 'closed');
+  box.innerHTML = '<div class="greet-boss-container"><div id="legacy" class="cancel-btn">留 在 此 页</div></div>';
+  check(contactDialog(false, false) === 'stay' && clicks.join() === 'stay,legacy', 'legacy');
+  box.innerHTML = '<div role="dialog"><h3>已向BOSS发送消息</h3><button id="chat">继续沟通</button></div>';
+  check(contactDialog(false, false) === 'sent' && clicks.length === 2, 'no stay yet');
+  box.innerHTML = '<div role="dialog"><h3>其他提示</h3>' + choices + '</div>';
+  check(contactDialog(false, false) === 'clear' && clicks.length === 2, 'unrelated');
+  box.innerHTML = '<div class="chat-block-dialog">还剩 0 次沟通机会<button id="ok">确定</button></div>';
+  check(contactDialog(false, false) === 'limit' && clicks.length === 2, 'limit');
+  box.innerHTML = '<div class="chat-block-dialog">温馨提示 还剩 3 次沟通机会<button id="ack">好</button></div>';
+  check(contactDialog(false, false) === 'ack' && clicks.join() === 'stay,legacy,ack', 'quota');
+  check(contactDialog(false, true) === 'quota' && clicks.length === 3, 'still open');
+  box.innerHTML = '<div role="dialog"><b>已向BOSS发送消息</b><button disabled>留在此页</button></div>';
+  check(contactDialog(false, false) === 'sent' && clicks.length === 3, 'disabled');
+  box.innerHTML = '<section class="dialog-content"><h3>已向BOSS发送消息</h3><div><button id="nested">留在此页</button></div><a id="chat">继续沟通</a></section>';
+  check(contactDialog(false, false) === 'stay' && clicks.at(-1) === 'nested', 'nested control');
+  box.innerHTML = '<div>您已达到沟通上限</div>';
+  check(contactDialog(false, false) === 'limit' && clicks.length === 4, 'plain limit');
+  box.innerHTML = '<div role="dialog"><h3>已向BOSS发送消息</h3>' + choices + choices + '</div>';
+  check(contactDialog(false, false) === 'sent' && clicks.length === 4, 'ambiguous stay');
+  result.textContent = checks + ' checks passed';
+} catch (error) {
+  result.textContent = 'FAIL ' + error;
+}
+</script>
