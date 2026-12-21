@@ -3,8 +3,8 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/starenvoy-install']
-    tags: ['v*']
+    branches: ['codex/*']
+    paths-ignore: ['**/*.md']
 
 permissions:
   contents: read
@@ -13,6 +13,8 @@ jobs:
   installer:
     runs-on: windows-2022
     timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,6 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: windows-2022-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml') }}-${{ github.sha }}
+          restore-keys: windows-2022-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml') }}-
       - name: Check desktop and extension
         run: |
           cargo test --locked
@@ -32,6 +39,11 @@ jobs:
           $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
           if ($packages.Count -ne 1) { throw 'Expected one NSIS installer' }
           Copy-Item $packages[0] StarEnvoy-Windows-x64-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: StarEnvoy-Windows-x64-setup.exe
+          if-no-files-found: error
       - name: Verify fresh installation and bundled extension
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'StarEnvoy'
@@ -41,20 +53,22 @@ jobs:
           $app = Start-Process $exe -PassThru
           try {
             $ext = Join-Path $env:LOCALAPPDATA 'com.stardreamfly.starenvoy\StarEnvoy-Extension'
-            for ($i=0; $i -lt 30 -and !$app.HasExited -and !$app.MainWindowHandle; $i++) {
-              Start-Sleep -Seconds 1
+            # WebView2 can show a top-level window before the Tauri setup hook runs.
+            for ($i=0; $i -lt 60; $i++) {
               $app.Refresh()
+              if ($app.HasExited) { throw "Application exited: $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne [IntPtr]::Zero -and (Test-Path "$ext\manifest.json")) { break }
+              Start-Sleep -Seconds 1
             }
-            if ($app.HasExited -or !$app.MainWindowHandle) { throw 'No desktop window' }
+            if ($app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'No desktop window' }
+            Write-Host "Window: $($app.MainWindowTitle)"
             $installed = Get-Content "$ext\manifest.json" -Raw | ConvertFrom-Json
             $expected = Get-Content extension/manifest.json -Raw | ConvertFrom-Json
-            if ($expected.version -ne $installed.version -or !(Test-Path "$ext\page.js")) { throw 'Incomplete extension' }
+            if ($expected.version -ne $installed.version) { throw 'Wrong extension version' }
+            foreach ($file in 'page.js','worker.js','icon.png','popup.js','popup.css','popup.html') {
+              if (!(Test-Path "$ext\$file")) { throw "Missing extension file: $file" }
+            }
             Write-Host "Installed and launched StarEnvoy $($installed.version)"
           } finally {
             if (!$app.HasExited) { $app.Kill() }
           }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64
-          path: StarEnvoy-Windows-x64-setup.exe
-          if-no-files-found: error

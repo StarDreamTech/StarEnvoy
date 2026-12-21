@@ -4,6 +4,20 @@
 
 星使用 Rust 和 Tauri 2 实现 BOSS 直聘岗位筛选与沟通。可以只收集匹配岗位，也可以在确认条件后，由星使点击符合要求的新岗位上的「立即沟通」。应用沿用网站的打招呼方式，不会另发自定义消息。
 
+## 安装最新版
+
+**Windows 10 / 11 x64**　[下载 Windows 安装程序（.exe）](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-Windows-x64-setup.exe)。双击安装，按提示完成后从开始菜单打开星使。若缺少 WebView2，安装程序会联网获取。升级时先退出星使，再运行最新版安装程序。
+
+**macOS · Apple Silicon（M 系列）**　在装有 [Homebrew](https://brew.sh/) 的终端执行
+
+```sh
+brew install --cask stardreamtech/tap/starenvoy
+```
+
+在「应用程序」中打开 StarEnvoy。若 Homebrew 提示未信任，请先核对 [Cask](https://github.com/StarDreamTech/homebrew-tap/blob/main/Casks/starenvoy.rb)，再执行 `brew trust --cask stardreamtech/tap/starenvoy` 并重试。更新时先退出星使，执行 `brew update && brew upgrade --cask stardreamtech/tap/starenvoy`。也可以[直接下载 Mac 版 ZIP](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-macOS-arm64.zip)，解压后将应用拖到「应用程序」。
+
+两端都内置 Chrome 扩展，无需安装开发环境。macOS 版采用临时签名，未经 Apple 公证。Windows 安装包未做代码签名。系统可能提示风险或阻止打开，请核对[发行说明与 SHA256SUMS](https://github.com/StarDreamTech/StarEnvoy/releases/latest)。
+
 ![星使采集设置](assets/desktop.png)
 
 ## 第一次使用
@@ -12,8 +26,8 @@
 
 在 Chrome 中登录 BOSS 后，可以停留在首页、聊天页、职位详情页或其他页面。从桌面端启动后星使会打开独立任务页并显示首次搜索，之后在同一页逐屏下滑和换词。你可以切回原标签页，星使不会读取或修改原页面。
 
-1. 解压桌面版 ZIP，保留同目录的 `StarEnvoy.app` 和 `StarEnvoy-Extension`。打开星使右上角的 **常用浏览器**，点击 **安装扩展 → 打开扩展文件夹**。
-2. 在 Chrome 116 或更高版本中打开 `chrome://extensions`，启用 **开发者模式**，点 **加载已解压的扩展程序**，选择整个 `StarEnvoy-Extension` 文件夹并保留它。升级时用新包中的扩展文件替换原目录的文件，点 **重新加载**，按 Chrome 提示确认权限。弹窗顶部显示 Chrome 实际加载的完整版本。若提示本地文件已更新，点击 **重新加载扩展**，再打开工具栏的星使图标。若提示桌面端和扩展版本不同，请确认发起任务的星使窗口和扩展都是 2.5.0。
+1. 打开星使右上角的 **常用浏览器**，点击 **安装扩展 → 打开扩展文件夹**。从 2.5.0 或更早版本升级时，如果之前选的是 ZIP 旁的旧扩展，请先移除旧扩展，再改用这里打开的新目录。移除扩展会重置扩展内的偏好。
+2. 在 Chrome 116 或更高版本中打开 `chrome://extensions`，启用 **开发者模式**，点 **加载已解压的扩展程序**，选择整个 `StarEnvoy-Extension` 文件夹。以后升级时先打开新版星使，文件会在同一目录更新，在 Chrome 点 **重新加载**，按提示确认权限。弹窗顶部显示 Chrome 实际加载的版本，应与桌面端保持一致。
 3. 在星使核对当前账号、城市、搜索词、筛选条件、间隔和上限。**匹配后自动沟通** 默认开启。在 **常用浏览器** 模式点击 **开始沟通** 即可启动。只想查看岗位时，关闭自动沟通并点 **开始采集**。
 4. Chrome 打开时，扩展默认 **自动接手桌面任务**。要逐次确认，可在 Chrome 工具栏的星使扩展中关闭这个开关，设置保存在当前浏览器配置中，从下次任务起生效。关闭弹窗不影响运行。要结束当前任务，点击扩展里的 **停止本次任务** 或桌面端的 **停止任务**。
 
@@ -29,7 +43,7 @@
 
 ### 使用星使专用浏览器
 
-1. 安装 Chrome、Chromium 或 Microsoft Edge，在 macOS 上打开 `StarEnvoy.app`。运行打包后的应用无需 Python、Node.js 或 Rust。
+1. 安装 Chrome、Chromium 或 Microsoft Edge，打开星使。专用浏览器模式不需要安装扩展。
 2. 点击 **登录 BOSS**，在星使打开的专用浏览器里手动登录。登录与安全验证都在浏览器里完成。采集时请保留任务标签页，不要切换其中的筛选条件。
 3. 有旧记录时，在 **沟通记录 → 导入旧记录** 选择旧版星使或 BossPilot 的 `data/contact_history.jsonl`。导入按记录时间、岗位和状态去重，保留源文件。
 4. 选择城市、搜索词和岗位条件。要先核对匹配情况，可关闭自动沟通并点击 **开始采集**。在 **采集日志** 可以查看排除原因。
@@ -78,7 +92,9 @@ cargo clippy --locked --all-targets -- -D warnings
 node --test tests/extension.cjs
 ```
 
-在 macOS 上运行 `./scripts/package-macos.sh`，生成 `dist/StarEnvoy.app`、`dist/StarEnvoy-Extension` 和包含两者的 ZIP。脚本使用本机临时签名，未做 Apple 公证。单独生成扩展可运行 `./scripts/package-extension.sh`，它会将共用的 `src/page.js` 和图标放入扩展目录。开发时请加载生成的目录。扩展更新后在浏览器扩展管理页点重新加载。
+在 Apple Silicon Mac 上运行 `./scripts/package-macos.sh`，生成 `dist/StarEnvoy.app` 和 `dist/StarEnvoy-macOS-arm64.zip`。Windows 运行 [Windows installer](.github/workflows/windows.yml) 工作流，测试并试装 NSIS 安装包。扩展由 `src/extension.rs` 内置，启动时更新到应用本地数据目录的 `StarEnvoy-Extension`。开发时也可运行 `./scripts/package-extension.sh` 单独导出。
+
+发布时同步 Cargo、扩展和桌面页脚版本。用同一提交的 macOS ZIP、Windows 安装包及校验文件创建 GitHub Release。两个附件始终使用 `StarEnvoy-macOS-arm64.zip` 和 `StarEnvoy-Windows-x64-setup.exe`，以便 `releases/latest/download` 链接随正式版切换。发布后在 [Homebrew Tap](https://github.com/StarDreamTech/homebrew-tap) 更新 `Casks/starenvoy.rb` 的版本和 ZIP 的 SHA-256，再验证安装。
 
 浏览器交互测试使用 `tests/page.html` 内的模拟卡片和计数器。把 `tests/page.html` 与 `src/page.js` 按相同相对路径放入独立的本地静态服务目录，打开 `/tests/page.html` 查看检查结果。该测试无需账号，不会发起真实沟通。BOSS 页面结构可能更新，相关选择器集中在 `src/page.js`。
 
