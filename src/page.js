@@ -1,5 +1,5 @@
-// Runs in the dedicated BOSS job-list tab. Keep each command synchronous so
-// validating the selected job and clicking its own button are one DOM operation.
+// Validating the selected job and clicking its own contact button are synchronous.
+// Only dismissal of an informational quota notice may wait for a DOM update.
 function jobPage(req) {
   const boss = location.origin === 'https://www.zhipin.com' || location.origin === 'https://zhipin.com';
   const login = { error: 'login_required' };
@@ -60,7 +60,7 @@ function jobPage(req) {
   }
   const dialogs = all(
     document,
-    '.chat-block-dialog, .greet-boss-container, .dialog-wrap, .dialog-container, [role="dialog"]',
+    '.chat-block-dialog, .greet-boss-container, .dialog-wrap, .dialog-container, [role="dialog"], [role="alertdialog"], dialog[open]',
   ).filter(visible);
   // Some versions render an unlabelled popup outside the standard dialog.
   // Only accept a local container with the exact success title and both choices.
@@ -77,14 +77,74 @@ function jobPage(req) {
       }
     }
   }
-  const dialog = dialogs[0];
+  const compactBody = body.replace(/\s/g, '');
   if (
     /达到.{0,6}沟通上限|沟通已达上限|今日沟通次数已满|沟通机会已用完|沟通次数不足|沟通机会不足|明天再来吧/.test(
       body,
     ) ||
-    (dialog && /已达上限|还剩\s*0\s*次沟通|次数不足|用完/.test(text(dialog)))
+    /还剩0次沟通机会/.test(compactBody) ||
+    dialogs.some((root) => /已达上限|还剩0次沟通|次数不足|用完/.test(label(root)))
   ) {
     return ok('limit');
+  }
+  const remaining = /还剩[1-9]\d*次沟通机会/;
+  if (remaining.test(compactBody) && ['outcome', 'select', 'contact'].includes(req.action)) {
+    // The footer can be a sibling of the message. Locate the smallest
+    // enclosing notice rather than the first dialog or the first page button.
+    const targets = new Map();
+    const controls = 'button,a,[role="button"],.sure-btn,.default-btn,.btn';
+    const daily = /(?:您)?今[天日]已与\d+位BOSS沟通[，,]?还剩[1-9]\d*次沟通机会/i;
+    for (const el of all(document.body, controls + ',span,div')) {
+      if (!/^(好|确定|知道了)$/.test(decode(el.textContent).replace(/\s/g, '')) || !visible(el)) continue;
+      const button = el.closest(controls) || el;
+      if (label(button) !== label(el) || (!button.matches(controls) && el.childElementCount)) continue;
+      let root = button.parentElement;
+      while (root && root !== document.body) {
+        if (root.matches('.job-card-wrap,.job-detail-box') ||
+            root.querySelector('.job-card-wrap,.job-detail-box')) break;
+        const content = label(root);
+        if (remaining.test(content) && (dialogs.includes(root) ||
+            (content.includes('温馨提示') && daily.test(content)))) {
+          targets.set(button, root);
+          break;
+        }
+        if (root.matches('dialog,[role="dialog"],[role="alertdialog"]')) break;
+        root = root.parentElement;
+      }
+    }
+    const [button] = targets.keys();
+    const link = button?.closest('a[href]');
+    const unavailable = targets.size !== 1 || button.closest(':disabled, .disabled, [disabled], [aria-disabled="true"], [inert]') ||
+      (link && !/^(?:#?|javascript:\s*(?:;|void\(0\);?)?)$/i.test(link.getAttribute('href').trim()));
+    if (unavailable || req.afterQuota) {
+      if (req.action === 'outcome' && !req.afterQuota) return ok('waiting');
+      return { error: '无法确认剩余沟通机会提示中的「好」，请检查任务页' };
+    }
+    // Never queue a delayed send behind a popup.
+    if (req.action === 'contact') return ok('changed');
+    const root = targets.get(button);
+    const reported = daily.test(label(root));
+    button.click();
+    // Background tabs throttle timers. Observe teardown and bound the wait
+    // with one deadline rather than repeatedly clicking while it animates.
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => check(false));
+      const timer = setTimeout(() => check(true), 1800);
+      function check(expired) {
+        const open = root.isConnected && visible(root) && remaining.test(label(root));
+        if (open && !expired) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(!open);
+      }
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+      check(false);
+    }).then(async (closed) => {
+      if (!closed) return { error: '已点击「好」，但剩余沟通机会提示仍未关闭，请检查任务页' };
+      // BOSS can mount the success dialog after the first one animates out.
+      if (req.action === 'outcome') await new Promise((resolve) => setTimeout(resolve, 350));
+      return jobPage({ ...req, afterQuota: true, reported });
+    });
   }
   if (req.action === 'outcome') {
     // The two choices can be siblings inside an outer dialog. Never use
@@ -108,14 +168,10 @@ function jobPage(req) {
       stay.click();
       return ok('new');
     }
-    if (dialog && /还剩\s*[1-9]\d*\s*次沟通机会/.test(text(dialog))) {
-      const close = shown(dialog, '.sure-btn,.default-btn,button');
-      if (close && /^(好|确定|知道了)$/.test(text(close))) close.click();
-      return ok('new');
-    }
+    if (req.afterQuota && req.reported && !dialogs.length) return ok('new');
     return ok('waiting');
   }
-  if (dialog && (req.action === 'contact' || req.action === 'select')) {
+  if (dialogs.length && (req.action === 'contact' || req.action === 'select')) {
     return { error: '任务页有未关闭的弹窗，已停止操作，请查看 BOSS 提示' };
   }
   const canonical = (anchor) => {

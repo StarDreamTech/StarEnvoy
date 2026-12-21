@@ -257,7 +257,7 @@ impl Browser {
     fn eval(&mut self, expression: String) -> Result<Value> {
         let mut reply = self.call(
             "Runtime.evaluate",
-            json!({"expression":expression,"returnByValue":true,"timeout":5000}),
+            json!({"expression":expression,"returnByValue":true,"awaitPromise":true,"timeout":5000}),
         )?;
         ensure!(
             reply["exceptionDetails"].is_null(),
