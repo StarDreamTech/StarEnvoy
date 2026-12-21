@@ -3,6 +3,35 @@ const $ = (id) => document.getElementById(id);
 const version = chrome.runtime.getManifest().version;
 $('version').textContent = 'StarEnvoy · ' + version;
 let timer, ticket;
+const automatic = $('automatic');
+const preferenceHint = () => {
+  $('preference').textContent = automatic.checked
+    ? '桌面端点开始即可运行。关闭此选项后，下次需手动确认。'
+    : '请逐次确认。重新开启后，从下次任务生效。';
+};
+async function loadPreference() {
+  try {
+    const pref = await chrome.storage.local.get('automatic');
+    automatic.checked = pref.automatic === undefined || pref.automatic === true;
+    automatic.disabled = false;
+    preferenceHint();
+  } catch {
+    $('preference').textContent = '无法读取自动接手设置，请重新加载扩展。';
+  }
+}
+automatic.onchange = async () => {
+  automatic.disabled = true;
+  try {
+    await chrome.storage.local.set({ automatic: automatic.checked });
+    preferenceHint();
+  } catch {
+    automatic.checked = !automatic.checked;
+    $('preference').textContent = '设置保存失败，请重试。';
+  } finally {
+    automatic.disabled = false;
+  }
+};
+loadPreference();
 
 async function offerReload() {
   // An unpacked popup can already be reading new files while Chrome still
@@ -31,9 +60,9 @@ async function send(type) {
   $('start').hidden = !!state?.connected || !!state?.stopped;
   document.querySelector('section').hidden = !ticket;
   if (!ticket) {
-    $('message').textContent = state?.stopped ? '任务已断开。' : state?.error || '请重新打开扩展。';
+    $('message').textContent = state?.idle ? '已就绪，请在星使桌面端开始任务。' : state?.stopped ? '任务已断开。' : state?.error || '请重新打开扩展。';
     $('start').textContent = '重新检查任务';
-    if (type === 'preview' && state?.error) await offerReload();
+    if (type === 'preview' && (state?.error || state?.idle)) await offerReload();
     $('start').disabled = false;
     return;
   }

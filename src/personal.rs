@@ -23,7 +23,7 @@ const ORIGIN: &str = "chrome-extension://hiciejiidpnfmjalfldpbnjblgcccobe/";
 const HOST: &str = "com.stardreamfly.starenvoy";
 const WAIT: Duration = Duration::from_secs(180);
 const MAX_SIZE: usize = 1024 * 1024;
-const IDLE: &str = "请先在星使 2.4 的「常用浏览器」模式开始任务，再打开扩展。";
+const WATCH_INTERVAL: Duration = Duration::from_millis(300);
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().context("找不到用户目录")
@@ -66,7 +66,7 @@ fn register(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn register_chrome() -> Result<()> {
+pub fn register_chrome() -> Result<()> {
     #[cfg(target_os = "macos")]
     let dir = home()?.join("Library/Application Support/Google/Chrome/NativeMessagingHosts");
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -107,11 +107,31 @@ fn connect(dir: &Path) -> Result<TcpStream> {
     Ok(stream)
 }
 
+// Chrome starts the helper. One idle notification buys a bounded wait;
+// a closed browser pipe prevents another wait and releases the helper.
+fn wait_for_task(dir: &Path, mut input: impl Read, mut output: impl Write) -> Result<TcpStream> {
+    loop {
+        if let Ok(stream) = connect(dir) {
+            return Ok(stream);
+        }
+        write_frame(
+            &mut output,
+            &json!({"action":"idle","version":env!("CARGO_PKG_VERSION")}),
+        )?;
+        let request = read_frame(&mut input)?;
+        ensure!(request == json!({"action":"watch"}), "无效的等待请求");
+        for _ in 0..16 {
+            thread::sleep(WATCH_INTERVAL);
+            if dir.join("pending").is_file() {
+                break;
+            }
+        }
+    }
+}
+
 pub fn native_host(origin: &str) -> Result<()> {
     ensure!(origin == ORIGIN, "扩展来源不匹配");
-    let Ok(mut stream) = connect(&bridge_dir()?) else {
-        return write_frame(io::stdout().lock(), &json!({"error":IDLE}));
-    };
+    let mut stream = wait_for_task(&bridge_dir()?, io::stdin().lock(), io::stdout().lock())?;
     let mut replies = stream.try_clone()?;
     thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut replies);
@@ -173,7 +193,7 @@ impl Personal {
         tmp.persist(dir.join("pending"))?;
         // Keep the named file guard alive until authorized, stopped or timed out.
         let pending = tempfile::TempPath::try_from_path(dir.join("pending"))?;
-        let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),
+        let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
             "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
             "city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
@@ -183,7 +203,7 @@ impl Personal {
             ensure!(!stop.load(Ordering::SeqCst), "用户已停止");
             ensure!(
                 start.elapsed() < WAIT,
-                "等待授权超时，请重新开始任务并点击 Chrome 的星使扩展"
+                "连接或确认超时，请检查 Chrome 中的星使扩展是否已启用并更新到 2.5.0，再重新开始任务"
             );
             Ok(())
         };
@@ -208,30 +228,41 @@ impl Personal {
             if write_frame(&socket, &hello).is_err() {
                 continue;
             }
-            emit(Event::Log("已连接星使扩展，等待确认本次授权".into()));
-            socket.set_read_timeout(Some(Duration::from_millis(150)))?;
+            let mut manual = false;
             loop {
                 check()?;
+                socket.set_read_timeout(Some(Duration::from_millis(150)))?;
                 match socket.peek(&mut [0]) {
-                    Ok(0) => continue 'accept,
-                    Ok(_) => break,
-                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => (),
-                    Err(_) => continue 'accept,
+                    Ok(0) if !manual => continue 'accept,
+                    Ok(0) => bail!("扩展已断开，本次确认已取消"),
+                    Ok(_) => (),
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
                 }
+                socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let reply = read_frame(&socket).context("未收到完整授权")?;
+                check()?;
+                if !manual && reply == json!({"id":1,"manual":true}) {
+                    manual = true;
+                    emit(Event::ManualApproval);
+                    emit(Event::Log(
+                        "自动接手已关闭，请在 Chrome 的星使扩展确认本次任务".into(),
+                    ));
+                    continue;
+                }
+                ensure!(
+                    reply["id"] == 1 && page_result(reply)? == true,
+                    "扩展未授权本次操作"
+                );
+                break 'accept socket;
             }
-            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
-            let reply = read_frame(&socket).context("未收到完整授权")?;
-            check()?;
-            ensure!(
-                reply["id"] == 1 && page_result(reply)? == true,
-                "扩展未授权本次操作"
-            );
-            break socket;
         };
         drop(pending);
         drop(listener);
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        emit(Event::Status("已授权，正在新建独立搜索页…".into()));
+        emit(Event::Status("扩展已接手，正在新建独立搜索页…".into()));
         Ok(Self {
             socket,
             id: 1,
@@ -312,6 +343,50 @@ mod tests {
         assert!(connect(dir.path()).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn idle_helper_waits_for_a_new_task_and_forwards_only_that_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idle = vec![];
+        assert!(wait_for_task(dir.path(), io::empty(), &mut idle).is_err());
+        assert_eq!(read_frame(&idle[..]).unwrap()["action"], "idle");
+        let path = dir.path().to_owned();
+        let (mut input, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut response = input.try_clone().unwrap();
+        let host = thread::spawn(move || wait_for_task(&path, &mut input, &mut response).unwrap());
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["action"], "idle");
+        let (tx, rx) = mpsc::channel();
+        let path = dir.path().to_owned();
+        let server = thread::spawn(move || {
+            Personal::listen(
+                &path,
+                &Options::default(),
+                &AtomicBool::new(false),
+                &|event| match event {
+                    Event::Pairing => tx.send("ready").unwrap(),
+                    Event::ManualApproval => tx.send("manual").unwrap(),
+                    _ => (),
+                },
+                || Ok(()),
+            )
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "ready");
+        write_frame(&mut peer, &json!({"action":"watch"})).unwrap();
+        let mut socket = host.join().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let hello = read_frame(&mut socket).unwrap();
+        assert_eq!(hello["desktopStart"], true);
+        write_frame(&socket, &json!({"id":1,"manual":true})).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "manual");
+        assert!(!server.is_finished());
+        drop(socket);
+        assert!(server.join().unwrap().is_err());
+        assert!(!dir.path().join("pending").exists());
+    }
+
     #[test]
     fn native_frames_reject_oversize_and_truncation() {
         assert!(read_frame(&u32::MAX.to_ne_bytes()[..]).is_err());
@@ -368,6 +443,7 @@ mod tests {
             if action == "hello" {
                 assert_eq!(cmd["queries"], json!(["Python", "全栈", "Python后端"]));
                 assert_eq!(cmd["contacts"], 0);
+                assert_eq!(cmd["desktopStart"], true);
             } else {
                 assert!(connect(dir.path()).is_err());
             }

@@ -10,3 +10,6 @@ button:hover { background:#006c68 }
 button:disabled { opacity:.6 }
 #stop { background:#a5422d }
 footer { margin-top:14px; text-align:center }
+label { display:flex; gap:8px; align-items:center; margin-top:16px; font-weight:600; cursor:pointer }
+input[type=checkbox] { accent-color:#007e79; width:16px; height:16px; margin:0 }
+#preference { display:block; line-height:1.6; margin:4px 0 0 24px }

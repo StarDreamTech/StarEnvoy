@@ -2,12 +2,14 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>星使 · 授权本次任务</title>
+  <title>星使 · 任务与自动接手</title>
   <link rel="stylesheet" href="popup.css">
   <script src="popup.js" defer></script>
 </head>
 <body>
   <header><img src="icon.png" width="38" height="38" alt="">星使 <small id="version">StarEnvoy</small></header>
+  <label><input id="automatic" type="checkbox" disabled>自动接手桌面任务</label>
+  <small id="preference">关闭后，每次开始任务都需在这里确认。</small>
   <p id="message" aria-live="polite">正在检查本机星使任务…</p>
   <section hidden><strong id="city"></strong><div id="queries"></div></section>
   <button id="start" hidden></button>

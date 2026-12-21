@@ -6,6 +6,29 @@ const site = 'https://www.zhipin.com';
 const host = 'com.stardreamfly.starenvoy';
 let session;
 
+// A native messaging port keeps the MV3 worker available while Chrome runs.
+// A periodic wakeup recovers from a missing host or an interrupted idle port.
+const alarm = 'starenvoy-reconnect';
+function watch() {
+  if (!session) startPreview();
+}
+function boot() {
+  chrome.alarms.create(alarm, { periodInMinutes: 1 });
+  watch();
+}
+chrome.runtime.onInstalled.addListener(boot);
+chrome.runtime.onStartup.addListener(boot);
+chrome.alarms.onAlarm.addListener((event) => {
+  if (event.name === alarm) watch();
+});
+
+function authorize(s) {
+  if (session !== s || s.authorized || s.failed || !s.task) return;
+  s.authorized = true;
+  s.port.postMessage({ id: 1, data: true });
+  chrome.action.setBadgeText({ text: 'ON' });
+}
+
 function state(s) {
   const { contacts, interval, cityName, queries } = s.task;
   return { connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
@@ -18,22 +41,24 @@ function end(s, error) {
   s.port?.disconnect();
   chrome.action.setBadgeText({ text: '' });
   for (const answer of s.waiters) answer({ error: error || '任务已结束。' });
+  // Only reconnect automatically for a new task. Never replay a command.
+  if (s.task || s.idle) setTimeout(watch, 500);
 }
 
 function startPreview(answer) {
   const s = {
-    waiters: [answer], id: 0, sent: 0, next: 0, index: 0, authorized: false,
+    waiters: answer ? [answer] : [], id: 0, sent: 0, next: 0, index: 0, authorized: false,
     ticket: crypto.randomUUID(),
   };
   session = s;
-  s.timeout = setTimeout(() => end(s, '星使未响应，请确认桌面端正在等待授权。'), 6000);
+  s.timeout = setTimeout(() => end(s, '星使未响应，请检查桌面端和扩展版本。'), 10000);
   try {
     const port = s.port = chrome.runtime.connectNative(host);
     port.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message;
       if (session !== s) return;
       end(s, error
-        ? '无法启动本机助手。请在星使 2.4 开始任务，并在扩展管理页重新加载新版扩展。' + error
+        ? '无法启动本机助手。请在星使 2.5 开始任务，并在扩展管理页重新加载新版扩展。' + error
         : '任务已结束或授权已过期，请在星使重新开始。');
     });
     port.onMessage.addListener((msg) => {
@@ -51,8 +76,17 @@ function startPreview(answer) {
   }
 }
 
-function preview(s, msg) {
+async function preview(s, msg) {
   if (msg.error) return end(s, msg.error);
+  if (msg.action === 'idle' && msg.version === chrome.runtime.getManifest().version) {
+    clearTimeout(s.timeout);
+    s.timeout = setTimeout(() => end(s, '星使助手未响应。'), 15000);
+    s.idle = true;
+    for (const answer of s.waiters.splice(0)) answer({ idle: true });
+    s.port.postMessage({ action: 'watch' });
+    return;
+  }
+  s.idle = false;
   if (msg.action !== 'hello' || msg.id !== 1 || typeof msg.version !== 'string' ||
       !/^\d+(?:\.\d+){1,3}$/.test(msg.version)) {
     return end(s, '没有收到有效的任务预览，请在星使桌面端重新开始任务。');
@@ -73,8 +107,25 @@ function preview(s, msg) {
   else if (!Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) invalid = '沟通间隔';
   if (invalid) return end(s, '任务的' + invalid + '无效，请检查桌面端设置后重新开始。');
   clearTimeout(s.timeout);
+  if (s.checking) return end(s, '收到重复的任务预览，已断开。');
+  s.checking = true;
+  let automatic = false;
+  if (msg.desktopStart === true) {
+    try {
+      const pref = await chrome.storage.local.get('automatic');
+      automatic = pref.automatic === undefined || pref.automatic === true;
+    } catch {
+      // Unreadable preferences require a manual decision.
+    }
+  }
+  if (session !== s || s.failed) return;
   s.task = msg;
   s.id = 1;
+  if (automatic) authorize(s);
+  else if (msg.desktopStart === true) {
+    s.port.postMessage({ id: 1, manual: true });
+    chrome.action.setBadgeText({ text: '?' });
+  }
   for (const answer of s.waiters.splice(0)) answer(state(s));
 }
 
@@ -83,6 +134,7 @@ chrome.runtime.onMessage.addListener((msg, sender, answer) => {
   const s = session;
   if (msg.type === 'preview') {
     if (s?.task) answer(state(s));
+    else if (s?.idle) answer({ idle: true });
     else if (s) s.waiters.push(answer);
     else startPreview(answer);
     return true;
@@ -93,9 +145,7 @@ chrome.runtime.onMessage.addListener((msg, sender, answer) => {
     end(s);
     answer({ stopped: true });
   } else if (msg.type === 'authorize' && !s.authorized) {
-    s.authorized = true;
-    s.port.postMessage({ id: 1, data: true });
-    chrome.action.setBadgeText({ text: 'ON' });
+    authorize(s);
     answer(state(s));
   } else if (msg.type === 'state') {
     answer(state(s));

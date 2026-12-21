@@ -122,7 +122,9 @@ function readyState() {
   setState(
     '准备就绪',
     $('personal').checked
-      ? '开始任务后点星使扩展授权，自动在新标签页搜索'
+      ? field('auto_contact').checked
+        ? '点击即按当前条件自动沟通，最多 ' + field('max_contacts').value + ' 个，间隔 ' + field('contact_interval').value + ' 秒'
+        : '点击即在 Chrome 搜索，仅采集，不发消息'
       : field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
   );
 }
@@ -169,9 +171,10 @@ function log(text) {
   if (tab === 'logs' && $('follow').checked) el.scrollTop = el.scrollHeight;
 }
 function eventReceived({ type, data }) {
-  if (type === 'pairing') {
-    pairing = true;
-    setState('等待授权', '请点 Chrome 工具栏的星使扩展，授权本次任务。');
+  if (type === 'pairing' || type === 'manual_approval') {
+    pairing = type;
+    if (type === 'manual_approval') setState('等待确认', '自动接手已关闭，请点 Chrome 工具栏的星使扩展。');
+    else setState('连接 Chrome', '正在等待星使扩展接手任务…');
     render();
   }
   if (pairing && (type === 'finished' || type === 'status')) {
@@ -263,7 +266,7 @@ $('start').onclick = async () => {
     return;
   }
   const o = options();
-  if (!o.auto_contact) return start();
+  if (o.personal_browser || !o.auto_contact) return start();
   $('summary').textContent =
     o.city +
     ' · ' +
@@ -420,14 +423,15 @@ function render() {
   const heading = empty.querySelector('b'),
     hint = empty.querySelector('p');
   if (!hist && pairing) {
-    heading.textContent = '打开 Chrome 的星使扩展，授权本次任务';
-    const action = field('auto_contact').checked ? '授权搜索并打招呼' : '授权搜索并采集';
-    const plan = searchPlan();
-    hint.textContent = `点击「${action}」，星使会打开新标签页，从「${field('city').value} · ${plan[0]}」开始，依次搜索 ${plan.length} 个词。你可以切回原页面。`;
+    const manual = pairing === 'manual_approval';
+    heading.textContent = manual ? '请在 Chrome 的星使扩展中确认' : '正在连接 Chrome 的星使扩展';
+    hint.textContent = manual
+      ? '已关闭自动接手。请核对本次任务，点击扩展中的授权按钮。'
+      : '请保持 Chrome 打开。首次安装或升级后，请在扩展管理页加载新版星使。';
   } else if (needsLogin) {
     heading.textContent = '请先登录 BOSS 直聘';
     hint.textContent = $('personal').checked
-      ? '请在 Chrome 登录 BOSS，然后重新开始任务并授权。'
+      ? '请在 Chrome 登录 BOSS，然后重新开始任务。'
       : '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
   } else if (failed?.resume_query) {
     heading.textContent = failed.message;

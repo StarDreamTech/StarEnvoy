@@ -56,6 +56,7 @@ pub struct Stats {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
     Pairing,
+    ManualApproval,
     Status(String),
     Log(String),
     Stats(Stats),

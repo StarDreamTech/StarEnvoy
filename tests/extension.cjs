@@ -17,7 +17,7 @@ const hello = { action: 'hello', id: 1, version: manifest.version, queries: ['C+
 const cards = { action: 'cards', opening: true };
 const tick = () => new Promise((r) => setImmediate(r));
 
-function fixture() {
+function fixture(preference) {
   const events = {}, actions = [], urls = [];
   const on = (key) => ({ addListener(fn) { events[key] = fn; } });
   const port = { sent: [], onMessage: on('command'), onDisconnect: on('disconnect'),
@@ -35,7 +35,8 @@ function fixture() {
     Date: { now: () => now },
     URL, URLSearchParams, crypto: { randomUUID }, clearTimeout() {},
     setTimeout(fn, ms) {
-      if (ms < 6000) {
+      if (ms === 500 && fn.name === 'watch') events.reconnect = fn;
+      else if (ms < 6000) {
         tab.waits = (tab.waits ?? 0) + 1;
         queueMicrotask(() => { tab.onWait?.(); fn(); });
       }
@@ -44,9 +45,16 @@ function fixture() {
     chrome: {
       runtime: {
         id, getURL: (s) => root + s, onMessage: on('popup'), getManifest: () => manifest,
+        onStartup: on('startup'), onInstalled: on('installed'),
         connectNative(name) { assert.equal(name, 'com.stardreamfly.starenvoy'); port.open = true; return port; },
       },
-      action: { setBadgeText() {} },
+      storage: { local: { async get() {
+        if (preference instanceof Error) throw preference;
+        if (typeof preference === 'function') return preference();
+        return { automatic: preference };
+      } } },
+      alarms: { onAlarm: on('alarm'), create(name) { events.alarmName = name; } },
+      action: { setBadgeText({ text }) { tab.badge = text; } },
       tabs: {
         // The original tab is deliberately unavailable, even for reading.
         query: assert.fail,
@@ -105,7 +113,7 @@ function fixture() {
 
 test('native host is limited to this extension and only the BOSS host is requested', () => {
   assert.ok(file('src/personal.rs').includes(root));
-  assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting']);
+  assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting', 'storage', 'alarms']);
   assert.deepEqual(manifest.host_permissions, ['https://www.zhipin.com/*']);
   assert.equal(manifest.content_scripts, undefined);
 });
@@ -409,7 +417,7 @@ test('preview distinguishes an old desktop from malformed settings without issui
 });
 
 async function openPopup(version, state, fileVersion = manifest.version) {
-  const elements = { start: {}, stop: {}, version: {}, message: {}, section: {}, queries: {}, city: {} };
+  const elements = { automatic: {}, preference: {}, start: {}, stop: {}, version: {}, message: {}, section: {}, queries: {}, city: {} };
   const events = [];
   const runtime = {
     getManifest: () => ({ version }),
@@ -419,7 +427,9 @@ async function openPopup(version, state, fileVersion = manifest.version) {
   };
   vm.runInNewContext(file('extension/popup.js'), {
     document: { getElementById: (key) => elements[key], querySelector: (key) => elements[key] },
-    chrome: { runtime }, setTimeout() {}, clearTimeout() {},
+    chrome: { runtime, storage: { local: {
+      async get() { return {}; }, async set(value) { events.push(value.automatic); },
+    } } }, setTimeout() {}, clearTimeout() {},
     async fetch(url) {
       events.push(url);
       if (!fileVersion) throw Error('unavailable');
@@ -460,4 +470,95 @@ test('a current or unreadable manifest keeps the task error and allows manual pr
     await elements.start.onclick();
     assert.deepEqual(events.filter(e => e !== root + 'manifest.json'), ['preview', 'preview']);
   }
+});
+
+test('Chrome startup and idle checks only watch, then a validated desktop click starts once without the popup', async () => {
+  for (const boot of ['startup', 'installed']) {
+    const f = fixture();
+    f.events[boot]();
+    assert.ok(f.port.open);
+    f.events.command({ action: 'idle', version: manifest.version });
+    await tick();
+    assert.equal(f.port.sent[0].action, 'watch');
+    assert.equal(f.urls.length, 0);
+    f.events.alarm({ name: f.events.alarmName });
+    f.events.command({ ...hello, contacts: 1, desktopStart: true });
+    await tick();
+    assert.equal(f.port.sent.length, 2);
+    assert.equal(f.port.sent[1].data, true);
+    assert.equal(f.tab.badge, 'ON');
+    await f.receive({ action: 'search' });
+    await f.receive(cards);
+    assert.equal(f.urls.length, 1);
+    assert.equal((await f.receive({ action: 'contact' })).data, 'clicked');
+    await f.receive({ action: 'outcome' });
+    assert.ok((await f.receive({ action: 'contact' })).error);
+    const active = f.popup('preview');
+    assert.equal(active.connected, true);
+    assert.ok(f.popup('stop',active.ticket).stopped);
+    assert.ok(f.port.closed);
+    assert.equal(f.tab.badge,'');
+    f.events.reconnect();
+    f.events.command({ action:'idle',version:manifest.version });
+    await tick();
+    assert.equal(f.port.sent.at(-1).action,'watch');
+    assert.equal(f.urls.length,1);
+    assert.equal(f.actions.filter(a => a === 'contact').length,1);
+  }
+});
+
+test('manual preference, invalid stored value or read failure require a fresh popup decision', async () => {
+  for (const pref of [false, 'false', new Error('unavailable')]) {
+    const f = fixture(pref);
+    f.events.startup();
+    f.events.command({ ...hello, desktopStart:true });
+    await tick();
+    assert.equal(f.port.sent.length, 1);
+    assert.equal(f.port.sent[0].manual, true);
+    assert.equal(f.tab.badge,'?');
+    assert.equal(f.urls.length, 0);
+    const preview = f.popup('preview');
+    assert.equal(preview.connected,false);
+    assert.ok(f.popup('authorize','old').error);
+    assert.equal(f.port.sent.length,1);
+    assert.ok(f.popup('authorize',preview.ticket).connected);
+    assert.equal(f.port.sent[1].data,true);
+    await f.receive({ action:'search' });
+    await f.receive(cards);
+    assert.ok((await f.receive({action:'contact'})).error);
+    assert.deepEqual(f.actions,['cards']);
+  }
+});
+
+test('a disconnect during preference lookup cannot start a timed-out task', async () => {
+  let resolve;
+  const f = fixture(() => new Promise(r => {resolve=r;}));
+  f.events.startup();
+  f.events.command({ ...hello, desktopStart:true, contacts:1 });
+  f.events.disconnect();
+  resolve({automatic:true});
+  await tick();
+  assert.equal(f.port.sent.length,0);
+  assert.equal(f.urls.length,0);
+});
+
+test('invalid desktop previews cannot automatically authorize or open tabs',async () => {
+  for (const invalid of [{contacts:1001}, {queries:[]}, {version:'2.4.0'}, {interval:0}]) {
+    const f = fixture();
+    f.events.startup();
+    f.events.command({...hello,desktopStart:true,...invalid});
+    await tick();
+    assert.ok(f.port.closed);
+    assert.equal(f.port.sent.length,0);
+    assert.equal(f.urls.length,0);
+  }
+});
+
+test('popup can persist opt-out while idle without approving any task',async () => {
+  const {elements,events}=await openPopup(manifest.version,{idle:true});
+  assert.equal(elements.automatic.checked,true);
+  elements.automatic.checked=false;
+  await elements.automatic.onchange();
+  assert.equal(events.at(-1),false);
+  assert.equal(events.includes('authorize'),false);
 });

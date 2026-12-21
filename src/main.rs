@@ -96,9 +96,7 @@ fn start(
         };
         let mut resume_query = None;
         let result = if options.personal_browser {
-            emit(Event::Log(
-                "正在连接常用浏览器，请在星使扩展中授权本次任务".into(),
-            ));
+            emit(Event::Log("正在连接 Chrome 的星使扩展".into()));
             Personal::pair(&options, &stop, &emit).and_then(|page| {
                 Run {
                     page,
@@ -274,6 +272,11 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let store = Store::init(data_dir(app)?)?;
+            // Register before the extension starts watching on first install.
+            // A registration failure is reported by pair() at task start.
+            if store.load().is_ok_and(|opt| opt.personal_browser) {
+                let _ = personal::register_chrome();
+            }
             app.manage(App {
                 store,
                 worker: Mutex::new(None),
