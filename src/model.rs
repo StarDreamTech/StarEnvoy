@@ -65,7 +65,6 @@ pub struct Options {
     pub contact_interval: u16,
     pub max_contacts: u16,
     pub personal_browser: bool,
-    #[serde(skip_serializing)]
     pub auto_contact: bool,
 }
 
@@ -91,7 +90,7 @@ impl Default for Options {
             contact_interval: 8,
             max_contacts: 10,
             personal_browser: false,
-            auto_contact: false,
+            auto_contact: true,
         }
     }
 }
@@ -189,6 +188,14 @@ impl Options {
             out.push((query, url));
         }
         Ok(out)
+    }
+    // Follow-up passes share the original per-keyword and contact budgets.
+    pub fn search_passes(&self) -> usize {
+        if self.auto_contact {
+            usize::from(self.max_scrolls.min(3))
+        } else {
+            1
+        }
     }
     pub fn need_detail(&self) -> bool {
         self.fetch_detail || self.auto_contact || !self.requirement_block_keywords.is_empty()

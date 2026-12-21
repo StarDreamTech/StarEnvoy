@@ -184,15 +184,26 @@ fn only_canonical_public_job_urls_are_opened() {
     }
 }
 #[test]
-fn settings_do_not_rearm_auto_contact_and_runs_are_exclusive() {
+fn auto_contact_defaults_on_for_new_and_legacy_settings_and_respects_opt_out() {
     let (_dir, store) = temp();
     let o = options();
     assert!(o.auto_contact);
     store.save(&o).unwrap();
     let read = store.load().unwrap();
     assert_eq!(o.title_keywords, read.title_keywords);
-    assert!(!read.auto_contact);
-    assert!(!Options::default().auto_contact);
+    assert!(read.auto_contact);
+    assert!(Options::default().auto_contact);
+    fs::write(store.0.join("settings.json"), r#"{"max_contacts":37}"#).unwrap();
+    let legacy = store.load().unwrap();
+    assert!(legacy.auto_contact);
+    assert_eq!(legacy.max_contacts, 37);
+    store
+        .save(&Options {
+            auto_contact: false,
+            ..legacy
+        })
+        .unwrap();
+    assert!(!store.load().unwrap().auto_contact);
     let guard = store.lock().unwrap();
     assert!(store.lock().is_err());
     drop(guard);
@@ -244,6 +255,8 @@ fn csv_quotes_multiline_fields_and_neutralizes_formulas() {
 
 struct MockPage<'a> {
     jobs: Vec<Job>,
+    pages: std::collections::VecDeque<Vec<Job>>,
+    selection_misses: usize,
     current: Option<Url>,
     initial_states: std::collections::VecDeque<&'static str>,
     blocked_at: Option<&'static str>,
@@ -260,6 +273,8 @@ impl Default for MockPage<'_> {
     fn default() -> Self {
         Self {
             jobs: vec![job("a"), job("b")],
+            pages: Default::default(),
+            selection_misses: 0,
             current: None,
             initial_states: Default::default(),
             blocked_at: None,
@@ -300,7 +315,12 @@ impl Page for MockPage<'_> {
                 assert_eq!(request["opening"], true);
                 json!(self.initial_states.pop_front())
             }
+            "cards" if !self.pages.is_empty() => json!(self.pages.pop_front().unwrap()),
             "cards" => json!(self.jobs),
+            "select" if self.selection_misses > 0 => {
+                self.selection_misses -= 1;
+                json!(false)
+            }
             "select" | "scroll" => json!(true),
             "detail" => {
                 if let Some(flag) = self.stop_after_detail {
@@ -716,7 +736,7 @@ fn personal_search_switches_keywords_deduplicates_and_obeys_cap() {
 }
 
 #[test]
-fn missing_button_stops_before_creating_a_contact_record() {
+fn missing_button_skips_the_job_without_creating_a_contact_record() {
     for preflight in ["missing", "no_link"] {
         let (_dir, store) = temp();
         let (r, stats, actions, _, _) = simulate(
@@ -727,11 +747,113 @@ fn missing_button_stops_before_creating_a_contact_record() {
                 ..Default::default()
             },
         );
-        assert!(r.unwrap_err().to_string().contains("未点击沟通"));
+        assert!(r.is_ok());
+        assert_eq!(stats.skipped, 2);
         assert_eq!(stats.contacted, 0);
-        assert_eq!(actions.iter().filter(|x| *x == "detail").count(), 20);
+        assert_eq!(actions.iter().filter(|x| *x == "detail").count(), 40);
         assert!(!actions.contains(&"contact".into()));
         assert!(!store.recover().unwrap());
         assert!(!store.path().exists());
     }
+}
+
+#[test]
+fn new_word_keeps_scrolling_through_seen_jobs() {
+    let (_dir, store) = temp();
+    let opts = Options {
+        auto_contact: false,
+        fetch_detail: false,
+        max_scrolls: 5,
+        title_keywords: vec!["Python".into(), "全栈".into()],
+        ..options()
+    };
+    let a = job("a");
+    let b = job("b");
+    let c = job("c");
+    let (r, s, _, _, visits) = simulate(
+        &store,
+        &opts,
+        MockPage {
+            pages: vec![
+                vec![a.clone(), b.clone(), c.clone()],
+                vec![],
+                vec![a],
+                vec![b],
+                vec![c],
+                vec![job("d")],
+                vec![],
+            ]
+            .into(),
+            ..Default::default()
+        },
+    );
+    assert!(r.is_ok());
+    assert_eq!((visits, s.scanned, s.matched), (2, 4, 4));
+}
+
+#[test]
+fn retry_finds_new_jobs_without_repeating_successes_and_obeys_cap() {
+    let (_dir, store) = temp();
+    let opts = Options {
+        max_contacts: 2,
+        max_scrolls: 12,
+        personal_browser: true,
+        ..options()
+    };
+    let mut pages = vec![vec![job("a")]; 5];
+    pages.push(vec![job("a"), job("b"), job("c")]);
+    let (r, s, actions, jobs, visits) = simulate(
+        &store,
+        &opts,
+        MockPage {
+            pages: pages.into(),
+            selection_misses: 2,
+            ..Default::default()
+        },
+    );
+    assert!(r.is_ok());
+    assert_eq!((visits, s.scanned, s.contacted), (2, 2, 2));
+    assert_eq!(jobs[1].link, job("b").link);
+    assert_eq!(actions.iter().filter(|a| *a == "contact").count(), 2);
+    assert_eq!(store.contacted().unwrap().0.len(), 2);
+}
+
+#[test]
+fn empty_and_unchanged_lists_are_bounded_and_never_send_twice() {
+    for jobs in [vec![], vec![job("a")]] {
+        let (_dir, store) = temp();
+        let expected = jobs.len();
+        let opt = Options {
+            max_scrolls: 100,
+            ..options()
+        };
+        let (r, s, actions, _, visits) = simulate(
+            &store,
+            &opt,
+            MockPage {
+                jobs,
+                ..Default::default()
+            },
+        );
+        assert!(r.unwrap().contains("补搜没有新岗位"));
+        assert_eq!((visits, s.contacted), (2, expected));
+        assert_eq!(actions.iter().filter(|a| *a == "contact").count(), expected);
+    }
+}
+
+#[test]
+fn delayed_list_and_unavailable_first_card_do_not_hide_next_job() {
+    let (_dir, store) = temp();
+    let (r, s, _, jobs, _) = simulate(
+        &store,
+        &options(),
+        MockPage {
+            pages: vec![vec![], vec![]].into(),
+            selection_misses: 3,
+            ..Default::default()
+        },
+    );
+    assert!(r.is_ok());
+    assert_eq!((s.skipped, s.contacted), (1, 1));
+    assert_eq!(jobs[0].link, job("b").link);
 }

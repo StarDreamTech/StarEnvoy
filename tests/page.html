@@ -291,6 +291,15 @@
     notice.replaceChildren();
     chat.parentElement.classList.remove('job-detail-op');
     check(get('detail', second).button === 'ready' && clicks === 3, 'header fallback for changed action classes');
+    const scroller = document.createElement('section');
+    scroller.style.cssText = 'height:100px; overflow-y:auto';
+    card.before(scroller);
+    scroller.append(card, next);
+    card.style.height = next.style.height = '350px';
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    check(end > 240 && get('scroll') && scroller.scrollTop === end, 'scroll the list, not the detail pane');
+    check(run({action:'scroll',backtrack:true}).data && scroller.scrollTop < end, 'backtrack on a stalled list');
+    check(get('scroll') && scroller.scrollTop === end, 'trigger loading again');
     output.textContent = checks + ' checks passed';
   } catch (e) {
     output.textContent = 'FAIL: ' + e.message;

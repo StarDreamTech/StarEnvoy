@@ -79,7 +79,10 @@ fn start(
     if use_current && resume.is_none() {
         return Err("没有可读取的原标签页，请重新开始采集".into());
     }
-    app.store.save(&options).map_err(err)?;
+    // The recovery run is read-only and must not replace the saved mode.
+    if !use_current {
+        app.store.save(&options).map_err(err)?;
+    }
     let previous = resume.take().filter(|_| use_current);
     let stop = Arc::new(AtomicBool::new(false));
     *active = Some(stop.clone());

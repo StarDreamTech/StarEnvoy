@@ -8,7 +8,7 @@ let session;
 
 function state(s) {
   const { contacts, interval, cityName, queries } = s.task;
-  return { connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries };
+  return { connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
 }
 
 function end(s, error) {
@@ -33,7 +33,7 @@ function startPreview(answer) {
       const error = chrome.runtime.lastError?.message;
       if (session !== s) return;
       end(s, error
-        ? '无法启动本机助手。请在星使 2.2 开始任务，并在扩展管理页重新加载新版扩展。' + error
+        ? '无法启动本机助手。请在星使 2.3 开始任务，并在扩展管理页重新加载新版扩展。' + error
         : '任务已结束或授权已过期，请在星使重新开始。');
     });
     port.onMessage.addListener((msg) => {
@@ -58,6 +58,7 @@ function preview(s, msg) {
       !msg.queries.every((q) => typeof q === 'string' && q.trim()) ||
       typeof msg.cityName !== 'string' || !/^\d{9}$/.test(msg.city) ||
       !Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000 ||
+      ![1, 2, 3].includes(msg.passes ?? 1) || (!msg.contacts && (msg.passes ?? 1) !== 1) ||
       !Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) {
     return end(s, '无法确认任务，请使用相同版本的星使桌面端与扩展。');
   }
@@ -157,9 +158,13 @@ async function inspectTask(s, action) {
   }
 }
 
-async function search(s) {
-  const query = s.task.queries[s.index++];
-  if (!query) throw Error('没有更多已授权的搜索词。');
+async function search(s, index = s.index) {
+  const { queries, passes = 1 } = s.task;
+  if (!Number.isSafeInteger(index) || index < s.index || index >= queries.length * passes) {
+    throw Error('没有更多已授权的搜索词。');
+  }
+  s.index = index + 1;
+  const query = queries[index % queries.length];
   const url = new URL('/web/geek/jobs', site);
   const next = { query, city: s.task.city };
   url.search = new URLSearchParams({ ...next, industry: '', position: '' });
@@ -177,7 +182,7 @@ async function search(s) {
   return { data: true };
 }
 
-async function runPage(s, { action, job, opening }) {
+async function runPage(s, { action, job, opening, backtrack }) {
   const allowed = ['cards', 'scroll', 'select', 'detail'];
   if (s.task.contacts) allowed.push('contact', 'outcome');
   if (!s.search || !allowed.includes(action)) throw Error('操作未授权。');
@@ -198,7 +203,8 @@ async function runPage(s, { action, job, opening }) {
   if (!first) target.documentIds = [s.documentId];
   const [response] = await chrome.scripting.executeScript({
     target, world: 'ISOLATED', func: jobPage,
-    args: [{ action, job: job ?? null, opening: first, search: s.search, personal: true }],
+    args: [{ action, job: job ?? null, opening: first, search: s.search, personal: true,
+      backtrack: action === 'scroll' && backtrack === true }],
   }).catch(() => {
     throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
   });
@@ -223,7 +229,7 @@ async function handle(s, msg) {
   if (s.failed || !s.authorized || s.busy || msg.id !== ++s.id) throw Error('任务未授权或命令顺序异常。');
   if (Boolean(s.pending) !== (msg.action === 'outcome')) throw Error('沟通回执状态异常。');
   s.busy = true;
-  const result = msg.action === 'search' ? await search(s) : await runPage(s, msg);
+  const result = msg.action === 'search' ? await search(s, msg.index) : await runPage(s, msg);
   if (session !== s) return;
   s.busy = false;
   s.port.postMessage({ ...result, id: msg.id });

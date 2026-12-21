@@ -93,7 +93,7 @@ function sync() {
   field('fetch_detail').disabled = required;
   if (required) field('fetch_detail').checked = true;
   $('mode').textContent = auto
-    ? '只联系新岗位，结果不明时停止并保留记录。'
+    ? '未满时最多补搜两轮，已联系和待核实的岗位会跳过。'
     : '仅采集模式，可在岗位结果中查看详情。';
   const collect = loginRequired ? '重新采集' : '开始采集';
   $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : collect;
@@ -111,7 +111,6 @@ function updated(event) {
   if (event.target === $('personal')) {
     failure = null;
     loginRequired = false;
-    field('auto_contact').checked = false;
     switchTab('filters');
   }
   sync();
@@ -170,7 +169,6 @@ function eventReceived({ type, data }) {
     channel = null;
     loginRequired = data.login_required;
     failure = data.error ? data : null;
-    field('auto_contact').checked = false;
     setRunning(false);
     let title = data.message === '用户已停止' ? '已停止' : '任务结束';
     if (data.error) title = '任务中止';
@@ -254,7 +252,7 @@ $('start').onclick = async () => {
     o.max_contacts +
     ' 个岗位，每次至少间隔 ' +
     o.contact_interval +
-    ' 秒。';
+    ' 秒。未达到上限时最多补搜 ' + Math.min(2, o.max_scrolls - 1) + ' 轮，所有轮次共用本次上限。';
   $('confirm').returnValue = '';
   $('confirm').showModal();
 };

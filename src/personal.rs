@@ -23,7 +23,7 @@ const ORIGIN: &str = "chrome-extension://hiciejiidpnfmjalfldpbnjblgcccobe/";
 const HOST: &str = "com.stardreamfly.starenvoy";
 const WAIT: Duration = Duration::from_secs(180);
 const MAX_SIZE: usize = 1024 * 1024;
-const IDLE: &str = "请先在星使 2.2 的「常用浏览器」模式开始任务，再打开扩展。";
+const IDLE: &str = "请先在星使 2.3 的「常用浏览器」模式开始任务，再打开扩展。";
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().context("找不到用户目录")
@@ -137,7 +137,7 @@ pub struct Personal {
     socket: TcpStream,
     id: u64,
     contact: bool,
-    urls: std::vec::IntoIter<(String, Url)>,
+    urls: std::iter::Enumerate<std::vec::IntoIter<(String, Url)>>,
     _lock: File,
 }
 
@@ -175,7 +175,7 @@ impl Personal {
         let pending = tempfile::TempPath::try_from_path(dir.join("pending"))?;
         let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),
             "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
-            "city":opt.city_code(),"cityName":opt.city,
+            "city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
         emit(Event::Pairing);
         let start = Instant::now();
@@ -236,7 +236,11 @@ impl Personal {
             socket,
             id: 1,
             contact: opt.auto_contact,
-            urls: urls.into_iter(),
+            urls: (0..opt.search_passes())
+                .flat_map(|_| urls.iter().cloned())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .enumerate(),
             _lock: lock,
         })
     }
@@ -254,10 +258,13 @@ impl Personal {
 
 impl Page for Personal {
     fn navigate(&mut self, url: &Url) -> Result<()> {
-        let (_, expected) = self.urls.next().context("未授权新的搜索词")?;
-        ensure!(url == &expected, "搜索条件未授权");
+        // A word may have exhausted its scroll budget in a prior pass.
+        let (index, _) = self
+            .urls
+            .find(|(_, (_, expected))| expected == url)
+            .context("没有更多已授权的搜索词")?;
         ensure!(
-            self.exchange(json!({"action":"search"}))? == true,
+            self.exchange(json!({"action":"search","index":index}))? == true,
             "无法创建搜索任务页"
         );
         Ok(())
@@ -318,7 +325,10 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let path = dir.path().to_owned();
         let server = thread::spawn(move || {
-            let opt = Options::default();
+            let opt = Options {
+                auto_contact: false,
+                ..Options::default()
+            };
             let mut page = Personal::listen(
                 &path,
                 &opt,

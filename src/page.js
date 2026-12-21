@@ -223,9 +223,16 @@ function jobPage(req) {
     return ok(jobs);
   }
   if (req.action === 'scroll') {
-    const box = shown(document, '.job-list-container,.job-list-box,.job-list-wrapper');
-    if (box) box.scrollTop = box.scrollHeight;
-    window.scrollTo(0, document.body.scrollHeight);
+    // Follow the list itself. The detail pane may have an independent scrollbar.
+    let box = cards.at(-1)?.parentElement;
+    while (box && box !== document.body && box !== document.documentElement) {
+      if (box.scrollHeight > box.clientHeight + 1 &&
+          /^(auto|scroll|overlay)$/.test(getComputedStyle(box).overflowY)) break;
+      box = box.parentElement;
+    }
+    if (!box || box === document.body) box = document.scrollingElement || document.documentElement;
+    const bottom = Math.max(0, box.scrollHeight - box.clientHeight);
+    box.scrollTop = req.backtrack ? Math.max(0, bottom - Math.max(240, box.clientHeight * 0.75)) : bottom;
     return ok(true);
   }
   const j = req.job;

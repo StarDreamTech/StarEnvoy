@@ -159,11 +159,24 @@ impl<P: Page> Run<'_, P> {
         bail!(message)
     }
     fn detail(&mut self, job: &mut Job) -> Result<()> {
-        if job_url(&job.link).is_none()
-            || self.action(json!({"action":"select","job":job}))? != true
-        {
+        if job_url(&job.link).is_none() {
             job.detail.status = "缺少可靠的岗位链接".into();
             return Ok(());
+        }
+        for attempt in 0..=2 {
+            if self.action(json!({"action":"select","job":job}))? == true {
+                break;
+            }
+            if attempt == 2 {
+                job.detail.status = "重试后仍未找到原岗位".into();
+                return Ok(());
+            }
+            self.log(format!(
+                "重新定位岗位 · {} · 第 {} 次",
+                job.title,
+                attempt + 1
+            ));
+            self.wait(600 * (attempt + 1))?;
         }
         for n in 0..20 {
             self.wait(400)?;
@@ -183,7 +196,8 @@ impl<P: Page> Run<'_, P> {
                 } else {
                     "未找到唯一可用的「立即沟通」或「继续沟通」按钮"
                 };
-                bail!("{} · {reason}，未点击沟通，请检查任务页", job.title);
+                job.detail.status = reason.into();
+                return Ok(());
             }
             job.detail = panel.detail;
             job.hr = panel.hr;
@@ -202,11 +216,6 @@ impl<P: Page> Run<'_, P> {
             }
             return Ok(());
         }
-        ensure!(
-            !self.opt.auto_contact,
-            "{} · 详情区未切换到目标岗位，未点击沟通，请检查任务页",
-            job.title
-        );
         job.detail.status = "无法确认详情对应的岗位".into();
         Ok(())
     }
@@ -254,7 +263,10 @@ impl<P: Page> Run<'_, P> {
         Ok(())
     }
     fn receipt(&mut self) -> Result<&'static str> {
-        for _ in 0..25 {
+        for poll in 0..40 {
+            if poll == 25 {
+                self.log("回执尚未出现，继续核对，避免重复点击沟通".into());
+            }
             self.page.sleep(300);
             match self.page.action(json!({"action":"outcome"}))?.as_str() {
                 Some("limit") => return Ok(LIMIT),
@@ -378,55 +390,134 @@ impl<P: Page> Run<'_, P> {
             );
         }
         let mut seen = HashSet::new();
-        for (query, url) in urls {
+        let mut budgets = vec![self.opt.max_scrolls; urls.len()];
+        let mut passes = 0;
+        for pass in 0..self.opt.search_passes() {
             self.check()?;
-            self.status(format!("等待岗位列表 · {query}"));
-            if current {
-                self.log(format!(
-                    "读取原标签页（仅采集） · {} · {query}",
-                    self.opt.city
-                ));
-            } else {
-                self.log(format!("搜索 {} · {query}", self.opt.city));
-                self.page.navigate(&url)?;
+            if budgets.iter().all(|left| *left == 0) {
+                break;
             }
-            let mut stale = 0;
-            for round in 1..=self.opt.max_scrolls {
-                self.status(format!("搜索 {query} · 第 {round} 轮"));
-                let cards = self.cards(round == 1, current)?;
-                if cards.is_empty() {
-                    self.log(format!("未找到相关岗位 · {query}"));
-                    break;
+            if pass > 0 {
+                let delay = 10 * pass as u64;
+                let status = format!(
+                    "新沟通 {}/{}，{delay} 秒后开始第 {pass} 轮补搜",
+                    self.stats.contacted, self.opt.max_contacts
+                );
+                self.log(status.clone());
+                self.status(status);
+                self.wait(delay * 1000)?;
+            }
+            passes += 1;
+            let previous = seen.len();
+            for ((query, url), budget) in urls.iter().zip(&mut budgets) {
+                if *budget == 0 {
+                    continue;
                 }
+                self.check()?;
+                self.status(format!("等待岗位列表 · {query}"));
+                if current {
+                    self.log(format!(
+                        "读取原标签页（仅采集） · {} · {query}",
+                        self.opt.city
+                    ));
+                } else {
+                    self.log(format!("搜索 {} · {query}", self.opt.city));
+                    self.page.navigate(url)?;
+                }
+                let mut local = HashSet::new();
+                let mut stale = 0;
                 let before = seen.len();
-                for job in cards {
-                    self.check()?;
-                    if !seen.insert(job.key()) {
-                        continue;
-                    }
-                    self.stats.scanned = seen.len();
-                    self.process(job, &known)?;
-                    self.report();
-                    if self.full() {
-                        return Ok(if self.stats.contacted >= self.opt.max_contacts as usize {
-                            "已达到本次沟通上限"
-                        } else {
-                            "已达到匹配数量上限"
+                for round in 1..=*budget {
+                    *budget -= 1;
+                    self.status(format!("搜索 {query} · 第 {round} 轮"));
+                    let mut cards = self.cards(round == 1, current)?;
+                    if round == 1 && cards.is_empty() && self.opt.auto_contact {
+                        for delay in [1000, 2000] {
+                            self.log(format!("列表暂时为空，等待后复查 · {query}"));
+                            self.wait(delay)?;
+                            cards = self.cards(false, current)?;
+                            if !cards.is_empty() {
+                                break;
+                            }
                         }
-                        .into());
                     }
+                    if cards.is_empty() {
+                        self.log(format!("未找到更多岗位 · {query}"));
+                        break;
+                    }
+                    // Another word may have already produced every job on this page.
+                    // Count local progress separately from task-wide deduplication.
+                    let local_before = local.len();
+                    for job in cards {
+                        self.check()?;
+                        let key = job.key();
+                        if !local.insert(key.clone()) || !seen.insert(key) {
+                            continue;
+                        }
+                        self.stats.scanned = seen.len();
+                        self.process(job, &known)?;
+                        self.report();
+                        if self.full() {
+                            return Ok(if self.stats.contacted >= self.opt.max_contacts as usize {
+                                format!(
+                                    "已达到本次沟通上限，共沟通 {} 个岗位",
+                                    self.stats.contacted
+                                )
+                            } else {
+                                format!(
+                                    "已达到匹配上限 {} 个，新沟通 {} 个",
+                                    self.stats.matched, self.stats.contacted
+                                )
+                            });
+                        }
+                    }
+                    if *budget == 0 {
+                        self.log(format!("已用完该词的滚动轮数 · {query}"));
+                        break;
+                    }
+                    stale = if local.len() == local_before {
+                        stale + 1
+                    } else {
+                        0
+                    };
+                    if stale >= 4 {
+                        self.log(format!("列表连续四轮没有新增，结束本次搜索 · {query}"));
+                        break;
+                    }
+                    if stale > 0 {
+                        self.log(format!(
+                            "列表无新增，重新滚动加载 · {query} · 第 {stale}/3 次"
+                        ));
+                        self.action(json!({"action":"scroll","backtrack":true}))?;
+                        self.wait(400)?;
+                    }
+                    self.action(json!({"action":"scroll"}))?;
+                    self.wait([1500, 2000, 3000, 4500][stale])?;
                 }
-                if round == self.opt.max_scrolls {
-                    break;
-                }
-                stale = if before == seen.len() { stale + 1 } else { 0 };
-                if stale >= 3 {
-                    self.log(format!("列表连续三轮无新增，结束本次搜索 · {query}"));
-                    break;
-                }
-                self.action(json!({"action":"scroll"}))?;
-                self.wait(1500)?;
+                self.log(format!(
+                    "{query} · 当前列表共 {} 个岗位，本次新增 {} 个",
+                    local.len(),
+                    seen.len() - before
+                ));
             }
+            if pass > 0 && seen.len() == previous {
+                self.log("整轮补搜没有新岗位，结束任务".into());
+                break;
+            }
+        }
+        if self.opt.auto_contact {
+            let reason = if budgets.iter().all(|left| *left == 0) {
+                "已用完滚动轮数"
+            } else if passes == self.opt.search_passes() {
+                "已完成全部搜索轮次"
+            } else {
+                "补搜没有新岗位"
+            };
+            self.log(format!("{reason}，读取 {} 个，跳过 {} 个，匹配 {} 个，新沟通 {}/{}。可在采集日志查看筛选原因。",self.stats.scanned,self.stats.skipped,self.stats.matched,self.stats.contacted,self.opt.max_contacts));
+            return Ok(format!(
+                "{reason}，新沟通 {}/{}，跳过 {} 个",
+                self.stats.contacted, self.opt.max_contacts, self.stats.skipped
+            ));
         }
         Ok(format!(
             "采集完成，匹配 {} 个岗位，新沟通 {} 个",

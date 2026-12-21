@@ -341,3 +341,29 @@ test('a send is never queued behind an uncertain navigation', async () => {
   assert.deepEqual(f.actions, ['cards']);
   assert.equal(f.tab.waits, undefined);
 });
+
+test('supplemental searches share the original order, word list and contact budget', async () => {
+  const f = fixture();
+  await f.ready({ ...hello, contacts: 1, passes: 3 });
+  await f.receive({action: 'contact'});
+  await f.receive({action: 'outcome'});
+  assert.equal((await f.receive({ action: 'search', index: 3 })).data, true);
+  await f.receive(cards);
+  assert.equal(new URL(f.urls[1]).searchParams.get('query'), hello.queries[1]);
+  f.advance(20000);
+  assert.match((await f.receive({action: 'contact'})).error, /限制/);
+  assert.equal(f.actions.filter(a => a === 'contact').length, 1);
+});
+
+test('extension rejects unauthorized extra passes and replay of an earlier query', async () => {
+  for (const index of [0, -1, 4, 1.25]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 2, passes: 2 });
+    assert.ok((await f.receive({ action: 'search',index })).error);
+    assert.equal(f.urls.length, 1);
+  }
+  for (const task of [{ ...hello, passes: 2 }, { ...hello, contacts: 5, passes: 4 }]) {
+    const f = fixture();
+    assert.ok((await f.start(task)).error);
+  }
+});
