@@ -124,7 +124,10 @@ fn keywords_queries_and_url_encoding() {
     j.title = "C++ PYTHON 后端".into();
     assert!(j.reject(&o).is_none());
     j.detail.skills = "OpenAi".into();
-    assert_eq!(j.block_word(&o).unwrap(), "OpenAI");
+    assert_eq!(
+        j.requirements(&o),
+        crate::requirements::RequirementMatch::Blocked("OpenAI")
+    );
 }
 #[test]
 fn education_and_experience_are_upper_bounds() {
@@ -970,4 +973,97 @@ fn safety_check_while_scrolling_stops_before_next_word() {
     let (result, stats, _, _, visits) = simulate(&store, &opt, page);
     assert!(result.unwrap_err().is::<SearchBlocked>());
     assert_eq!((visits, stats.contacted), (1, 0));
+}
+
+#[test]
+fn python_options_are_local_to_the_list_and_never_cancel_other_exclusions() {
+    use crate::requirements::RequirementMatch::{Blocked, PythonAlternative};
+    let mut opt = Options {
+        requirement_block_keywords: vec![
+            "spring boot".into(),
+            "SpringBoot".into(),
+            "Android".into(),
+        ],
+        ..options()
+    };
+    let mut j = job("fullstack");
+    j.title = "全栈开发工程师".into();
+    let examples = [
+        "精通Python/Java至少一门后端开发语言，熟悉主流后端框架（如Spring Boot/Django/FastAPI/Flask等），有实战经验",
+        "熟悉后端框架，如 Spring Boot、Django、FastAPI",
+        "熟悉 FastAPI 或 SpringBoot",
+        "掌握 Django、Spring Boot 中的任一框架",
+        "主要使用Python或Java。\n2. **熟练掌握 Python 或 Java 至少一门语言**：\n* Python：熟悉 FastAPI、Flask 等框架；\n* Java：熟悉 Spring Boot 等框架。",
+        "熟悉至少一种服务端开发语言及框架：\nJava / Spring Boot\nNode.js / NestJS\nPython / FastAPI / Django\nGo",
+    ];
+    for example in examples {
+        j.detail.description = example.into();
+        j.detail.skills = "Spring/Spring Boot / Python".into();
+        assert_eq!(j.requirements(&opt), PythonAlternative, "{example}");
+    }
+    j.detail.description = examples[1].into();
+    j.detail.benefits = "Android".into();
+    assert_eq!(j.requirements(&opt), Blocked("Android"));
+    j.detail.benefits.clear();
+    j.detail.skills.push_str(" / Android");
+    assert_eq!(j.requirements(&opt), Blocked("Android"));
+    j.detail.skills.clear();
+    opt.allow_python_alternatives = false;
+    assert_eq!(j.requirements(&opt), Blocked("spring boot"));
+    let (_dir, store) = temp();
+    store.save(&opt).unwrap();
+    assert!(!store.load().unwrap().allow_python_alternatives);
+}
+
+#[test]
+fn required_dual_stack_separate_mentions_and_ambiguous_tags_still_block() {
+    use crate::requirements::RequirementMatch::Blocked;
+    let opt = Options {
+        requirement_block_keywords: vec!["spring boot".into()],
+        ..options()
+    };
+    let mut j = job("java");
+    for text in [
+        "必须熟练使用 Spring Boot，了解 Django 或 FastAPI 优先",
+        "熟悉 Spring Boot、Django、FastAPI",
+        "熟悉框架如 Spring Boot、Spring Cloud，另有 Python 项目",
+        "明确要求 Java 与 Python 双栈，熟悉框架如 Spring Boot 或 Django",
+        "主流框架如 Spring Boot、Django。必须掌握 Spring Boot",
+        "需要 Spring Boot。\n熟悉后端框架，如 Spring Boot、Django、FastAPI",
+        "熟悉 FastAPI 或 Spring Boot，必须熟悉 Java 开发",
+        "熟悉 Python 或 Java 至少一门语言：\nPython：熟悉 Django\nJava：熟悉 Spring Boot\n还需 Spring Boot 经验",
+        "熟悉框架如 Spring Boot、Django、FastAPI 都要掌握",
+        "使用 FastAPI",
+    ] {
+        j.detail.description = text.into();
+        j.detail.skills = "Spring Boot / Python".into();
+        assert_eq!(j.requirements(&opt), Blocked("spring boot"), "{text}");
+    }
+}
+
+#[test]
+fn optional_python_framework_reaches_next_step_only_when_eligible() {
+    for (description, expected) in [
+        ("熟悉主流后端框架，如 Spring Boot、Django、FastAPI", 1),
+        ("熟悉主流后端框架，如 Spring Boot、Django，另需 Android", 0),
+        (
+            "熟悉主流后端框架，如 Spring Boot、Django。必须具备 Spring Boot 实战经验",
+            0,
+        ),
+    ] {
+        let (_dir, store) = temp();
+        let opt = Options {
+            requirement_block_keywords: vec!["spring boot".into(), "android".into()],
+            ..options()
+        };
+        let page = MockPage {
+            jobs: vec![job("a")],
+            description,
+            ..Default::default()
+        };
+        let (result, stats, actions, _, _) = simulate(&store, &opt, page);
+        assert!(result.is_ok());
+        assert_eq!(stats.contacted, expected);
+        assert_eq!(actions.iter().filter(|a| *a == "contact").count(), expected);
+    }
 }

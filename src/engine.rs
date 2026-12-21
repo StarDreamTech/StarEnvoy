@@ -1,5 +1,6 @@
 use crate::{
     model::*,
+    requirements::RequirementMatch,
     store::{Record, Store},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -340,8 +341,15 @@ impl<P: Page> Run<'_, P> {
             if let Some(status) = job.hr.reject(self.opt) {
                 return self.skip(job, status, status);
             }
-            if let Some(word) = job.block_word(self.opt) {
-                return self.skip(job, BLOCKED, &format!("岗位要求命中「{word}」"));
+            match job.requirements(self.opt) {
+                RequirementMatch::Blocked(word) => {
+                    return self.skip(job, BLOCKED, &format!("岗位要求命中「{word}」"));
+                }
+                RequirementMatch::PythonAlternative => self.log(format!(
+                    "{} · 可选 Python 框架，Spring Boot 按可选项处理",
+                    job.title
+                )),
+                RequirementMatch::Clear => (),
             }
             if job.detail.description.trim().is_empty()
                 && (self.opt.auto_contact || !self.opt.requirement_block_keywords.is_empty())

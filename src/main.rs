@@ -3,6 +3,7 @@ mod browser;
 mod engine;
 mod model;
 mod personal;
+mod requirements;
 mod store;
 
 use browser::{Browser, TaskTab};

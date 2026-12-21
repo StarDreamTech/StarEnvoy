@@ -137,7 +137,11 @@
               rows="3"
               placeholder="每行一个，例如&#10;外包&#10;夜班"
             ></textarea>
-            <p>描述、技能或福利命中任一词就跳过。</p>
+            <p>每行一个。检查职位描述、技能和福利。</p>
+            <label class="check" id="pythonChoice" hidden>
+              <input type="checkbox" name="allow_python_alternatives" />接受可选的 Python 技术栈
+            </label>
+            <p id="pythonHint" hidden>明确可选 Django、FastAPI 或 Flask 时，允许出现 Spring Boot。要求 Java 和 Python 双栈时仍跳过。</p>
           </div>
         </fieldset>
         <fieldset>

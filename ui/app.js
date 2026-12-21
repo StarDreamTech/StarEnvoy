@@ -96,7 +96,10 @@ function sync() {
   $('install').hidden = !personal;
   $('login').hidden = personal;
   $('keywordNote').textContent = '每行一个或用逗号分隔。共 ' + searchPlan().length + ' 个搜索词，逐屏下滑，搜完自动换词。';
-  const required = auto || !!field('requirement_block_keywords').value.trim();
+  const exclusions = field('requirement_block_keywords').value;
+  const spring = exclusions.split('\n').some((s) => /^spring ?boot$/i.test(s.trim()));
+  $('pythonChoice').hidden = $('pythonHint').hidden = !spring;
+  const required = auto || !!exclusions.trim();
   const unlimited = field('salary_mode').value === '不限';
   field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
   field('salary_max').disabled = unlimited || !field('salary_max_enabled').checked;

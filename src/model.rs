@@ -59,6 +59,7 @@ pub struct Options {
     pub skip_headhunters: bool,
     pub hr_activity_mode: String,
     pub requirement_block_keywords: Vec<String>,
+    pub allow_python_alternatives: bool,
     pub fetch_detail: bool,
     pub max_results: u16,
     pub max_scrolls: u16,
@@ -84,6 +85,7 @@ impl Default for Options {
             skip_headhunters: true,
             hr_activity_mode: "仅最近活跃".into(),
             requirement_block_keywords: vec![],
+            allow_python_alternatives: true,
             fetch_detail: true,
             max_results: 100,
             max_scrolls: 30,
@@ -427,15 +429,5 @@ impl Job {
             return Some(format!("学历不符 {}", self.education));
         }
         None
-    }
-    pub fn block_word<'a>(&self, opt: &'a Options) -> Option<&'a String> {
-        let text = format!(
-            "{}\n{}\n{}",
-            self.detail.description, self.detail.skills, self.detail.benefits
-        )
-        .to_lowercase();
-        opt.requirement_block_keywords
-            .iter()
-            .find(|s| text.contains(&s.to_lowercase()))
     }
 }
