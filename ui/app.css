@@ -679,6 +679,11 @@ td.alert {
   height: 75%;
   color: var(--dim);
 }
+.empty p {
+  max-width: 440px;
+  text-align: center;
+  padding-inline: 16px;
+}
 .empty svg {
   width: 36px;
   height: 36px;

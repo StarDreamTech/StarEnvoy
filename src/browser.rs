@@ -1,4 +1,4 @@
-use crate::engine::Page;
+use crate::engine::{LoginRequired, Page};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -189,11 +189,11 @@ impl Page for Browser {
         );
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(12) {
-            let ready = self.eval(
-                "document.readyState !== 'loading' && location.href !== 'about:blank'".into(),
-            );
-            if matches!(ready, Ok(Value::Bool(true))) {
-                return Ok(());
+            match self.action(json!({"action":"ready"})) {
+                Ok(Value::Bool(true)) => return Ok(()),
+                Err(e) if e.is::<LoginRequired>() => return Err(e),
+                // A redirect can briefly destroy the JavaScript context.
+                _ => {}
             }
             thread::sleep(Duration::from_millis(150));
         }
@@ -202,6 +202,9 @@ impl Page for Browser {
     fn action(&mut self, mut request: Value) -> Result<Value> {
         request["search"] = self.search.clone();
         let mut response = self.eval(format!("({}\n)({request})", include_str!("page.js")))?;
+        if response["error"] == "login_required" {
+            bail!(LoginRequired)
+        }
         if let Some(e) = response["error"].as_str() {
             bail!("{e}")
         }

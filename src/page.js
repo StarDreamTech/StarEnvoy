@@ -1,18 +1,19 @@
 // Runs in the visible BOSS job-list tab. Keep each command synchronous so
 // validating the selected job and clicking its own button are one DOM operation.
 function jobPage(req) {
+  const boss = location.origin === 'https://www.zhipin.com' || location.origin === 'https://zhipin.com';
+  const login = { error: 'login_required' };
+  // A passport redirect can arrive before the login form or even document.body.
+  // Inspect the top-level path only. The return URL may contain the original search.
+  if (boss && /^\/web\/user\/?$/.test(location.pathname)) return login;
+  if (req.action === 'ready') {
+    return { data: document.readyState !== 'loading' && location.href !== 'about:blank' };
+  }
   if (
     location.origin !== 'https://www.zhipin.com' ||
     !/^\/web\/geek\/jobs\/?$/.test(location.pathname)
   ) {
     return { error: '已离开 BOSS 搜索页，请检查登录或验证页面' };
-  }
-  const params = new URLSearchParams(location.search);
-  if (
-    req.search &&
-    (params.get('query') !== req.search.query || params.get('city') !== req.search.city)
-  ) {
-    return { error: '浏览器的搜索条件已更改，任务已停止' };
   }
   const decode = (s) => s.replace(/[\ue031-\ue03a]/g, (c) => c.charCodeAt(0) - 0xe031);
   const text = (node) => decode(node?.innerText?.trim() || '');
@@ -35,7 +36,14 @@ function jobPage(req) {
     /登录\s*\/\s*注册|登录\s*BOSS|立即登录|请先登录|扫码登录/.test(body) ||
     shown(document, '.login-dialog, .login-register-wrapper')
   ) {
-    return { error: '需要登录，请点击「登录 BOSS」完成登录后重新开始' };
+    return login;
+  }
+  const params = new URLSearchParams(location.search);
+  if (
+    req.search &&
+    (params.get('query') !== req.search.query || params.get('city') !== req.search.city)
+  ) {
+    return { error: '浏览器的搜索条件已更改，任务已停止' };
   }
   const dialog = shown(
     document,

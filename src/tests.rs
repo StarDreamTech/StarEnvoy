@@ -234,6 +234,7 @@ struct MockPage<'a> {
     description: &'static str,
     actions: Vec<String>,
     visits: usize,
+    login_at: Option<&'static str>,
     stop_after_detail: Option<&'a AtomicBool>,
 }
 impl Default for MockPage<'_> {
@@ -245,6 +246,7 @@ impl Default for MockPage<'_> {
             description: "需要 Rust",
             actions: vec![],
             visits: 0,
+            login_at: None,
             stop_after_detail: None,
         }
     }
@@ -252,12 +254,18 @@ impl Default for MockPage<'_> {
 impl Page for MockPage<'_> {
     fn navigate(&mut self, _: &Url) -> Result<()> {
         self.visits += 1;
+        if self.login_at == Some("navigate") {
+            bail!(LoginRequired)
+        }
         Ok(())
     }
     fn sleep(&self, _: u64) {}
     fn action(&mut self, request: Value) -> Result<Value> {
         let action = request["action"].as_str().unwrap();
         self.actions.push(action.into());
+        if self.login_at == Some(action) {
+            bail!(LoginRequired)
+        }
         Ok(match action {
             "cards" => json!(self.jobs),
             "select" | "scroll" => json!(true),
@@ -467,4 +475,53 @@ fn history_pagination_filters_and_refreshes_after_writes() {
     j.status = NEW.into();
     store.append(&Record::new(&j, &options())).unwrap();
     assert_eq!(cache.get(&store, 1, "测试招聘", NEW).unwrap().total, 1);
+}
+
+#[test]
+fn login_before_click_stops_search_without_blocking_the_job() {
+    for at in ["navigate", "cards", "detail", "contact"] {
+        let (_dir, store) = temp();
+        let opt = Options {
+            title_keywords: vec!["Python".into(), "后端".into()],
+            ..options()
+        };
+        let (r, s, a, j, visits) = simulate(
+            &store,
+            &opt,
+            MockPage {
+                login_at: Some(at),
+                ..Default::default()
+            },
+        );
+        assert!(r.unwrap_err().is::<LoginRequired>());
+        assert_eq!(visits, 1);
+        assert_eq!((s.contacted, s.matched, j.len()), (0, 0, 0));
+        assert!(!a.iter().any(|action| action == "outcome"));
+        assert!(store.history().unwrap().records.is_empty());
+        assert!(!store.recover().unwrap());
+        let (_, retry, _, _, _) = simulate(&store, &opt, MockPage::default());
+        assert_eq!(retry.contacted, 2);
+    }
+}
+
+#[test]
+fn login_during_receipt_preserves_uncertain_result_and_prevents_replay() {
+    let (_dir, store) = temp();
+    let (r, s, _, j, _) = simulate(
+        &store,
+        &options(),
+        MockPage {
+            login_at: Some("outcome"),
+            ..Default::default()
+        },
+    );
+    let error = r.unwrap_err();
+    assert!(error.is::<LoginRequired>());
+    assert!(error.to_string().contains("待核实"));
+    assert_eq!((s.contacted, s.matched, j.len()), (0, 1, 1));
+    assert_eq!(j[0].status, UNKNOWN);
+    assert_eq!(store.history().unwrap().records[0].job.status, UNKNOWN);
+    let (_, retry, _, jobs, _) = simulate(&store, &options(), MockPage::default());
+    assert_eq!((retry.contacted, retry.skipped), (1, 1));
+    assert_eq!(jobs[0].link, job("b").link);
 }

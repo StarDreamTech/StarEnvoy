@@ -5,7 +5,7 @@ mod model;
 mod store;
 
 use browser::Browser;
-use engine::{Event, Run};
+use engine::{Event, LoginRequired, Run};
 use model::*;
 use serde_json::{Value, json};
 use std::{
@@ -90,6 +90,7 @@ fn start(
             }
             .execute()
         });
+        let login_required = result.as_ref().is_err_and(|e| e.is::<LoginRequired>());
         let (message, error) = match result {
             Ok(s) => (s, false),
             Err(e) if e.to_string() == "用户已停止" => (e.to_string(), false),
@@ -99,7 +100,11 @@ fn start(
         if let Ok(mut worker) = handle.state::<App>().worker.lock() {
             *worker = None
         }
-        let _ = events.send(Event::Finished { message, error });
+        let _ = events.send(Event::Finished {
+            message,
+            error,
+            login_required,
+        });
     });
     Ok(())
 }

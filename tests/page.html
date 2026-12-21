@@ -44,10 +44,8 @@
   const output = document.querySelector('output');
   try {
     const source = await (await fetch('../src/page.js')).text();
-    const run = Function(
-      'location',
-      'return (' + source + '\n)',
-    )(new URL('https://www.zhipin.com/web/geek/jobs'));
+    const pageAt = Function('location', 'return (' + source + '\n)');
+    const run = pageAt(new URL('https://www.zhipin.com/web/geek/jobs'));
     const get = (action, job) => run({ action, job }).data;
     let checks = 0,
       clicks = 0;
@@ -63,6 +61,28 @@
       run({ action: 'cards', search: { query: 'Python', city: '101210100' } }).error,
       'changed search',
     );
+    const loginUrl = new URL('https://www.zhipin.com/web/user/?from=passport-zp');
+    loginUrl.searchParams.set('fromUrl', 'https://www.zhipin.com/web/geek/jobs?query=Rust');
+    const redirected = pageAt(loginUrl);
+    check(redirected({ action: 'ready' }).error === 'login_required', 'redirect while loading');
+    check(
+      redirected({ action: 'cards', search: { query: 'Rust' } }).error === 'login_required',
+      'passport redirect',
+    );
+    check(
+      pageAt(new URL('https://zhipin.com/web/user'))({ action: 'cards' }).error === 'login_required',
+      'bare login URL',
+    );
+    for (const url of [
+      'https://example.org/web/user/',
+      'https://www.zhipin.com/web/user/profile',
+      'https://www.zhipin.com/web/other?fromUrl=/web/user/',
+    ]) {
+      const result = pageAt(new URL(url))({ action: 'cards' });
+      check(result.error && result.error !== 'login_required', 'unrelated navigation ' + url);
+    }
+    const jobsPage = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=/web/user/'));
+    check(jobsPage({ action: 'cards' }).data.length === 1, 'query contains login path');
     const jobs = get('cards');
     check(jobs.length === 1 && jobs[0].salary === '12-20K', 'nested card / salary');
     const job = jobs[0];
@@ -93,7 +113,16 @@
     check(get('contact', job) === 'old' && !clicks, 'already contacted');
     chat.innerText = '立即沟通';
     notice.innerText = '登录 / 注册';
-    check(run({ action: 'contact', job }).error && !clicks, 'login');
+    check(run({ action: 'contact', job }).error === 'login_required' && !clicks, 'login');
+    check(
+      run({ action: 'cards', search: { query: 'Rust' } }).error === 'login_required',
+      'login before search change',
+    );
+    check(
+      redirected({ action: 'contact', job }).error === 'login_required' && !clicks,
+      'no click on redirect',
+    );
+    check(redirected({ action: 'outcome' }).error === 'login_required', 'redirect awaiting receipt');
     notice.innerText = '请完成安全验证';
     check(run({ action: 'contact', job }).error && !clicks, 'verify');
     notice.innerText = '您已达到沟通上限';

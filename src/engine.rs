@@ -13,6 +13,16 @@ use std::{
 };
 use url::Url;
 
+#[derive(Debug)]
+pub struct LoginRequired;
+
+impl std::fmt::Display for LoginRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("请在已打开的浏览器中登录 BOSS，完成后重新采集。")
+    }
+}
+impl std::error::Error for LoginRequired {}
+
 pub trait Page {
     fn navigate(&mut self, url: &Url) -> Result<()>;
     fn action(&mut self, request: Value) -> Result<Value>;
@@ -35,7 +45,11 @@ pub enum Event {
     Log(String),
     Stats(Stats),
     Job(Box<Job>),
-    Finished { message: String, error: bool },
+    Finished {
+        message: String,
+        error: bool,
+        login_required: bool,
+    },
 }
 #[derive(Deserialize)]
 struct Panel {
@@ -126,6 +140,11 @@ impl<P: Page> Run<'_, P> {
         let reply = self.page.action(json!({"action":"contact","job":job}));
         // After a click we still collect its receipt on cancellation, but never send another one.
         let result = match reply {
+            Err(e) if e.is::<LoginRequired>() => {
+                // The page guard ran before the click, so there is no attempt to deduplicate.
+                self.store.finish_contact(None)?;
+                return Err(e);
+            }
             Ok(v) if v == "clicked" => self.receipt(),
             Ok(v) if v == "old" => Ok(OLD),
             Ok(v) if v == "limit" => Ok(LIMIT),
@@ -134,8 +153,8 @@ impl<P: Page> Run<'_, P> {
             Ok(_) => Err(anyhow::anyhow!("无法识别网页回执")),
             Err(e) => Err(e),
         };
-        let status = match result {
-            Ok(s) => s,
+        let status = match &result {
+            Ok(s) => *s,
             Err(e) => {
                 self.log(format!("沟通结果待核实 · {e}"));
                 UNKNOWN
@@ -146,6 +165,11 @@ impl<P: Page> Run<'_, P> {
         self.store
             .finish_contact(r.as_ref())
             .context("保存沟通结果失败，请人工核实")?;
+        if let Err(e) = result
+            && e.is::<LoginRequired>()
+        {
+            return Err(e.context("本次沟通结果待核实。"));
+        }
         Ok(())
     }
     fn receipt(&mut self) -> Result<&'static str> {
@@ -213,16 +237,17 @@ impl<P: Page> Run<'_, P> {
             job.status = "有沟通记录".into();
         } else if self.opt.auto_contact {
             self.status(format!("正在核对沟通对象 · {}", job.title));
-            self.contact(&mut job)?;
+            if let Err(e) = self.contact(&mut job) {
+                if job.status == UNKNOWN {
+                    self.publish(job);
+                }
+                return Err(e);
+            }
         }
-        self.log(format!("{} · {}", job.title, job.status));
         let sent = job.status == NEW;
         let uncertain = job.status == UNKNOWN;
         let limit = job.status == LIMIT;
-        self.stats.matched += 1;
-        self.stats.contacted += usize::from(sent);
-        (self.emit)(Event::Job(Box::new(job)));
-        self.report();
+        self.publish(job);
         ensure!(!limit, "已达到今日沟通上限，任务已停止");
         ensure!(!uncertain, "沟通结果待核实，已停止，请在 BOSS 中查看");
         if sent && !self.full() {
@@ -234,6 +259,14 @@ impl<P: Page> Run<'_, P> {
         }
         Ok(())
     }
+    fn publish(&mut self, job: Job) {
+        self.log(format!("{} · {}", job.title, job.status));
+        self.stats.matched += 1;
+        self.stats.contacted += usize::from(job.status == NEW);
+        (self.emit)(Event::Job(Box::new(job)));
+        self.report();
+    }
+
     fn full(&self) -> bool {
         self.stats.matched >= self.opt.max_results as usize
             || self.stats.contacted >= self.opt.max_contacts as usize

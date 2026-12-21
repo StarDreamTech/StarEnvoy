@@ -8,6 +8,7 @@ let records = [],
   historyTotal = 0;
 let tab = 'filters',
   running = false,
+  loginRequired = false,
   ready = false,
   page = 1;
 let noticeTimer,
@@ -88,15 +89,17 @@ function sync() {
   $('mode').textContent = auto
     ? '只联系新岗位，结果不明时停止并保留记录。'
     : '仅采集模式，可在岗位结果中查看详情。';
-  $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : '开始采集';
+  const collect = loginRequired ? '重新采集' : '开始采集';
+  $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : collect;
 }
 function updated() {
   if (!ready || running) return;
   sync();
-  setState(
-    '准备就绪',
-    field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
-  );
+  if (!loginRequired)
+    setState(
+      '准备就绪',
+      field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
+    );
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 400);
 }
@@ -139,14 +142,18 @@ function eventReceived({ type, data }) {
   }
   if (type === 'finished') {
     channel = null;
+    loginRequired = data.login_required;
     field('auto_contact').checked = false;
     setRunning(false);
-    setState(
-      data.error ? '任务中止' : data.message === '用户已停止' ? '已停止' : '任务结束',
-      data.message,
-      data.error,
-    );
-    log(data.message);
+    const title = loginRequired
+      ? 'BOSS 未登录'
+      : data.error
+        ? '任务中止'
+        : data.message === '用户已停止'
+          ? '已停止'
+          : '任务结束';
+    setState(title, data.message, data.error);
+    log(loginRequired ? title + ' · ' + data.message : data.message);
     if (tab === 'history') reload();
     else render();
   }
@@ -154,6 +161,7 @@ function eventReceived({ type, data }) {
 async function start() {
   clearTimeout(saveTimer);
   const snapshot = options();
+  loginRequired = false;
   setRunning(true);
   setState('正在启动', '正在检查设置和数据目录…');
   channel = new Channel();
@@ -339,23 +347,28 @@ function render() {
   document.querySelector('tbody').replaceChildren(frag);
   $('export').disabled = !source.length;
   $('empty').hidden = !!rows.length;
-  const filtered = source.length || q || status;
-  $('empty').querySelector('b').textContent = filtered
-    ? '没有符合条件的记录'
-    : hist
-      ? '暂无沟通记录'
-      : '暂无匹配岗位';
-  $('empty').querySelector('p').textContent = filtered
-    ? '尝试其他关键词或状态。'
-    : hist
-      ? '可导入旧版的 contact_history.jsonl。'
-      : running
-        ? '正在采集，筛选过程可在采集日志中查看。'
-        : '在采集设置中调整条件并开始采集。';
+  const needsLogin = !hist && loginRequired && !source.length;
+  const empty = $('empty');
+  empty.querySelector('use').setAttribute('href', needsLogin ? '#loginIcon' : '#case');
+  const heading = empty.querySelector('b'),
+    hint = empty.querySelector('p');
+  if (needsLogin) {
+    heading.textContent = '请先登录 BOSS 直聘';
+    hint.textContent = '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
+  } else if (source.length || q || status) {
+    heading.textContent = '没有符合条件的记录';
+    hint.textContent = '尝试其他关键词或状态。';
+  } else if (hist) {
+    heading.textContent = '暂无沟通记录';
+    hint.textContent = '可导入旧版的 contact_history.jsonl。';
+  } else {
+    heading.textContent = running ? '正在采集岗位' : '暂无匹配岗位';
+    hint.textContent = running ? '筛选过程可在采集日志中查看。' : '在采集设置中调整条件并开始采集。';
+  }
   $('prev').disabled = page <= 1;
   $('next').disabled = page >= pages;
   $('page').textContent = page + ' / ' + pages;
-  $('total').textContent = '共 ' + total + ' 条 · 点击一行查看详情';
+  $('total').textContent = needsLogin ? '登录后可重新采集' : '共 ' + total + ' 条 · 点击一行查看详情';
 }
 function detail(j) {
   const dlg = $('detail'),
