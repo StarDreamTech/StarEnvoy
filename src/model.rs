@@ -392,21 +392,21 @@ impl Job {
                 )
             })
     }
-    pub fn reject(&self, opt: &Options) -> Option<String> {
+    pub fn matches_title(&self, opt: &Options) -> bool {
         let title = self.title.to_lowercase();
         let mut hits = opt
             .title_keywords
             .iter()
             .map(|s| title.contains(&s.to_lowercase()));
-        if !opt.title_keywords.is_empty()
-            && !(if opt.keyword_mode == "包含全部关键词" {
+        opt.title_keywords.is_empty()
+            || if opt.keyword_mode == "包含全部关键词" {
                 hits.all(|b| b)
             } else {
                 hits.any(|b| b)
-            })
-        {
-            return Some("岗位名未满足关键词".into());
-        }
+            }
+    }
+
+    pub fn reject(&self, opt: &Options) -> Option<String> {
         if opt.salary_mode != "不限" {
             let Some((low, high)) = salary(&self.salary) else {
                 return Some(format!("无法解析月薪 {}", self.salary));

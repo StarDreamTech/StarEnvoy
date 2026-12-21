@@ -118,11 +118,11 @@ fn keywords_queries_and_url_encoding() {
     );
     assert_eq!(o.requirement_block_keywords, ["QA,QC", "OpenAI"]);
     let mut j = job("a");
-    assert!(j.reject(&o).is_none());
+    assert!(j.matches_title(&o));
     o.keyword_mode = "包含全部关键词".into();
-    assert!(j.reject(&o).is_some());
+    assert!(!j.matches_title(&o));
     j.title = "C++ PYTHON 后端".into();
-    assert!(j.reject(&o).is_none());
+    assert!(j.matches_title(&o));
     j.detail.skills = "OpenAi".into();
     assert_eq!(
         j.requirements(&o),
@@ -887,7 +887,7 @@ fn common_queries_rotate_before_title_filters_without_changing_matching() {
     assert_eq!(words, ["Fastapi", "Python", "Python Web", "全栈"]);
     let mut other = job("other");
     other.title = "Fastapi".into();
-    assert!(other.reject(&opt).is_some());
+    assert!(!other.matches_title(&opt));
     assert!(
         Options {
             query: " ，,".into(),
@@ -976,8 +976,8 @@ fn safety_check_while_scrolling_stops_before_next_word() {
 }
 
 #[test]
-fn python_options_are_local_to_the_list_and_never_cancel_other_exclusions() {
-    use crate::requirements::RequirementMatch::{Blocked, PythonAlternative};
+fn python_mentions_in_job_fields_override_only_spring_boot() {
+    use crate::requirements::RequirementMatch::{Blocked, Clear, PythonStack};
     let mut opt = Options {
         requirement_block_keywords: vec![
             "spring boot".into(),
@@ -987,27 +987,34 @@ fn python_options_are_local_to_the_list_and_never_cancel_other_exclusions() {
         ..options()
     };
     let mut j = job("fullstack");
-    j.title = "全栈开发工程师".into();
-    let examples = [
-        "精通Python/Java至少一门后端开发语言，熟悉主流后端框架（如Spring Boot/Django/FastAPI/Flask等），有实战经验",
-        "熟悉后端框架，如 Spring Boot、Django、FastAPI",
-        "熟悉 FastAPI 或 SpringBoot",
-        "掌握 Django、Spring Boot 中的任一框架",
-        "主要使用Python或Java。\n2. **熟练掌握 Python 或 Java 至少一门语言**：\n* Python：熟悉 FastAPI、Flask 等框架；\n* Java：熟悉 Spring Boot 等框架。",
-        "熟悉至少一种服务端开发语言及框架：\nJava / Spring Boot\nNode.js / NestJS\nPython / FastAPI / Django\nGo",
-    ];
-    for example in examples {
-        j.detail.description = example.into();
-        j.detail.skills = "Spring/Spring Boot / Python".into();
-        assert_eq!(j.requirements(&opt), PythonAlternative, "{example}");
+    j.title = "Java研发".into();
+    j.detail.description = "必须熟练使用 Spring Boot，具备双栈经验".into();
+    j.detail.skills = "SpringBoot".into();
+    j.company = "Python".into();
+    j.detail.benefits = "赠送 FastAPI 教程".into();
+    assert_eq!(j.requirements(&opt), Blocked("spring boot"));
+    for (field, term) in [
+        ("title", "pYtHoN"),
+        ("tags", "FASTapi"),
+        ("description", "DjaNgo"),
+        ("skills", "fLaSk"),
+    ] {
+        let mut sample = j.clone();
+        let target = match field {
+            "title" => &mut sample.title,
+            "description" => &mut sample.detail.description,
+            "skills" => &mut sample.detail.skills,
+            _ => &mut sample.tags,
+        };
+        target.push_str(term);
+        assert_eq!(sample.requirements(&opt), PythonStack(term));
+        sample.detail.benefits.push_str(" Android");
+        assert_eq!(sample.requirements(&opt), Blocked("Android"));
     }
-    j.detail.description = examples[1].into();
-    j.detail.benefits = "Android".into();
-    assert_eq!(j.requirements(&opt), Blocked("Android"));
-    j.detail.benefits.clear();
-    j.detail.skills.push_str(" / Android");
-    assert_eq!(j.requirements(&opt), Blocked("Android"));
+    j.detail.description = "提供 API 接口".into();
     j.detail.skills.clear();
+    assert_eq!(j.requirements(&opt), Clear);
+    j.detail.description = "必须精通 Spring Boot 和 FastAPI".into();
     opt.allow_python_alternatives = false;
     assert_eq!(j.requirements(&opt), Blocked("spring boot"));
     let (_dir, store) = temp();
@@ -1016,54 +1023,80 @@ fn python_options_are_local_to_the_list_and_never_cancel_other_exclusions() {
 }
 
 #[test]
-fn required_dual_stack_separate_mentions_and_ambiguous_tags_still_block() {
-    use crate::requirements::RequirementMatch::Blocked;
-    let opt = Options {
-        requirement_block_keywords: vec!["spring boot".into()],
-        ..options()
-    };
-    let mut j = job("java");
-    for text in [
-        "必须熟练使用 Spring Boot，了解 Django 或 FastAPI 优先",
-        "熟悉 Spring Boot、Django、FastAPI",
-        "熟悉框架如 Spring Boot、Spring Cloud，另有 Python 项目",
-        "明确要求 Java 与 Python 双栈，熟悉框架如 Spring Boot 或 Django",
-        "主流框架如 Spring Boot、Django。必须掌握 Spring Boot",
-        "需要 Spring Boot。\n熟悉后端框架，如 Spring Boot、Django、FastAPI",
-        "熟悉 FastAPI 或 Spring Boot，必须熟悉 Java 开发",
-        "熟悉 Python 或 Java 至少一门语言：\nPython：熟悉 Django\nJava：熟悉 Spring Boot\n还需 Spring Boot 经验",
-        "熟悉框架如 Spring Boot、Django、FastAPI 都要掌握",
-        "使用 FastAPI",
-    ] {
-        j.detail.description = text.into();
-        j.detail.skills = "Spring Boot / Python".into();
-        assert_eq!(j.requirements(&opt), Blocked("spring boot"), "{text}");
-    }
-}
-
-#[test]
-fn optional_python_framework_reaches_next_step_only_when_eligible() {
+fn generic_title_can_match_by_python_in_verified_detail() {
     for (description, expected) in [
+        ("必须精通 Java 和 PYTHON 双栈，要求 SpringBoot", 1),
+        ("Spring Boot 为主，只需了解 fAsT ApI", 1),
+        ("使用 Fast-API", 1),
+        ("使用 Django 或 Flask，必须精通 Spring Boot", 1),
         ("熟悉主流后端框架，如 Spring Boot、Django、FastAPI", 1),
-        ("熟悉主流后端框架，如 Spring Boot、Django，另需 Android", 0),
-        (
-            "熟悉主流后端框架，如 Spring Boot、Django。必须具备 Spring Boot 实战经验",
-            0,
-        ),
+        ("Spring Boot、Python、Android", 0),
+        ("仅 Java 和 Spring Boot", 0),
+        ("开发 REST API", 0),
+        ("", 0),
     ] {
         let (_dir, store) = temp();
         let opt = Options {
-            requirement_block_keywords: vec!["spring boot".into(), "android".into()],
+            requirement_block_keywords: vec![
+                "spring boot".into(),
+                "springboot".into(),
+                "android".into(),
+            ],
             ..options()
         };
+        let mut j = job("generic");
+        j.title = "后端研发".into();
         let page = MockPage {
-            jobs: vec![job("a")],
+            jobs: vec![j],
             description,
             ..Default::default()
         };
         let (result, stats, actions, _, _) = simulate(&store, &opt, page);
         assert!(result.is_ok());
-        assert_eq!(stats.contacted, expected);
+        assert_eq!(stats.contacted, expected, "{description}");
         assert_eq!(actions.iter().filter(|a| *a == "contact").count(), expected);
+        assert_eq!(stats.skipped, 1 - expected);
     }
+}
+
+#[test]
+fn python_match_keeps_other_filters_and_deduplication() {
+    let (_dir, store) = temp();
+    let mut j = job("fallback");
+    j.title = "后端研发".into();
+    j.tags = "FASTAPI".into();
+    let run = |opt: &Options| {
+        let page = MockPage {
+            jobs: vec![j.clone()],
+            description: "Python 服务",
+            ..Default::default()
+        };
+        let (result, stats, actions, _, _) = simulate(&store, opt, page);
+        assert!(result.is_ok());
+        (stats.matched, stats.contacted, actions)
+    };
+    for opt in [
+        Options {
+            salary_k: 25,
+            ..options()
+        },
+        Options {
+            allow_python_alternatives: false,
+            ..options()
+        },
+        Options {
+            keyword_mode: "包含全部关键词".into(),
+            ..options()
+        },
+    ] {
+        assert_eq!(run(&opt), (0, 0, vec!["cards".into()]));
+    }
+    let collect = Options {
+        auto_contact: false,
+        fetch_detail: false,
+        ..options()
+    };
+    assert_eq!(run(&collect), (1, 0, vec!["cards".into()]));
+    assert_eq!(run(&options()).1, 1);
+    assert_eq!(run(&options()), (0, 0, vec!["cards".into()]));
 }

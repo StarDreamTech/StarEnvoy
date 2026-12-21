@@ -321,6 +321,14 @@ impl<P: Page> Run<'_, P> {
             "{} · {} · {} · {} · {} · {}",
             job.title, job.company, job.salary, job.area, job.experience, job.education
         ));
+        let title_matches = job.matches_title(self.opt);
+        let check_stack =
+            self.opt.allow_python_alternatives && self.opt.keyword_mode == "包含任一关键词";
+        if !title_matches && !check_stack {
+            self.stats.skipped += 1;
+            self.log(format!("跳过 {} · 岗位名未满足关键词", job.title));
+            return Ok(());
+        }
         if let Some(reason) = job.reject(self.opt) {
             self.stats.skipped += 1;
             self.log(format!("跳过 {} · {reason}", job.title));
@@ -341,16 +349,6 @@ impl<P: Page> Run<'_, P> {
             if let Some(status) = job.hr.reject(self.opt) {
                 return self.skip(job, status, status);
             }
-            match job.requirements(self.opt) {
-                RequirementMatch::Blocked(word) => {
-                    return self.skip(job, BLOCKED, &format!("岗位要求命中「{word}」"));
-                }
-                RequirementMatch::PythonAlternative => self.log(format!(
-                    "{} · 可选 Python 框架，Spring Boot 按可选项处理",
-                    job.title
-                )),
-                RequirementMatch::Clear => (),
-            }
             if job.detail.description.trim().is_empty()
                 && (self.opt.auto_contact || !self.opt.requirement_block_keywords.is_empty())
             {
@@ -361,6 +359,25 @@ impl<P: Page> Run<'_, P> {
                 ));
                 return Ok(());
             }
+        }
+        // A generic title can qualify only after checking the actual job content.
+        match job.requirements(self.opt) {
+            RequirementMatch::Blocked(word) => {
+                let reason = format!("岗位要求命中「{word}」");
+                return self.skip(job, BLOCKED, &reason);
+            }
+            RequirementMatch::PythonStack(term) => {
+                self.log(format!("{} · 命中 Python 技术栈「{term}」", job.title));
+            }
+            RequirementMatch::Clear if !title_matches => {
+                self.stats.skipped += 1;
+                self.log(format!(
+                    "跳过 {} · 岗位名未满足关键词，未找到 Python 技术栈",
+                    job.title
+                ));
+                return Ok(());
+            }
+            RequirementMatch::Clear => (),
         }
         self.check()?;
         if duplicate {

@@ -97,8 +97,14 @@ function sync() {
   $('login').hidden = personal;
   $('keywordNote').textContent = '每行一个或用逗号分隔。共 ' + searchPlan().length + ' 个搜索词，逐屏下滑，搜完自动换词。';
   const exclusions = field('requirement_block_keywords').value;
-  const spring = exclusions.split('\n').some((s) => /^spring ?boot$/i.test(s.trim()));
-  $('pythonChoice').hidden = $('pythonHint').hidden = !spring;
+  const python = field('allow_python_alternatives').checked;
+  $('pythonHint').textContent = python
+    ? 'Python、FastAPI、Django、Flask 不分大小写。' +
+      (field('keyword_mode').value === '包含任一关键词'
+        ? '提到任一项即可通过岗位名筛选。'
+        : '「全部」模式仍须匹配所有岗位名关键词。') +
+      '命中后忽略 Spring Boot 排除词，其他条件照常检查。'
+    : '仅按岗位名称匹配关键词，严格检查所有排除词。';
   const required = auto || !!exclusions.trim();
   const unlimited = field('salary_mode').value === '不限';
   field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
@@ -267,6 +273,7 @@ $('start').onclick = async () => {
     ' 个岗位，每次至少间隔 ' +
     o.contact_interval +
     ' 秒。未达到上限时最多补搜 ' + Math.min(2, o.max_scrolls - 1) + ' 轮，所有轮次共用本次上限。';
+  if (o.allow_python_alternatives) $('summary').textContent += $('pythonHint').textContent;
   $('confirm').returnValue = '';
   $('confirm').showModal();
 };
