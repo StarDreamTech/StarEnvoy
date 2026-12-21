@@ -37,11 +37,10 @@ PLIST
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
-./scripts/package-extension.sh "$out/StarEnvoy-Extension"
 archive="StarEnvoy-macOS-$(uname -m).zip"
 (
   cd "$out"
-  zip -q -r "$archive.tmp.zip" StarEnvoy.app StarEnvoy-Extension -x '*.DS_Store' '*/_metadata/*'
+  zip -q -r "$archive.tmp.zip" StarEnvoy.app -x '*.DS_Store'
   mv "$archive.tmp.zip" "$archive"
 )
 echo "$bundle"

@@ -1,0 +1,60 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/starenvoy-install']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check desktop and extension
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test tests/extension.cjs
+      - name: Build x64 NSIS installer
+        run: |
+          npx --yes --package=@tauri-apps/cli@2.13.1 tauri build --bundles nsis --ci -- --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one NSIS installer' }
+          Copy-Item $packages[0] StarEnvoy-Windows-x64-setup.exe
+      - name: Verify fresh installation and bundled extension
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP 'StarEnvoy'
+          $setup = Start-Process .\StarEnvoy-Windows-x64-setup.exe -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
+          $exe = Join-Path $installDir 'starenvoy.exe'
+          $app = Start-Process $exe -PassThru
+          try {
+            $ext = Join-Path $env:LOCALAPPDATA 'com.stardreamfly.starenvoy\StarEnvoy-Extension'
+            for ($i=0; $i -lt 30 -and !$app.HasExited -and !$app.MainWindowHandle; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+            }
+            if ($app.HasExited -or !$app.MainWindowHandle) { throw 'No desktop window' }
+            $installed = Get-Content "$ext\manifest.json" -Raw | ConvertFrom-Json
+            $expected = Get-Content extension/manifest.json -Raw | ConvertFrom-Json
+            if ($expected.version -ne $installed.version -or !(Test-Path "$ext\page.js")) { throw 'Incomplete extension' }
+            Write-Host "Installed and launched StarEnvoy $($installed.version)"
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: StarEnvoy-Windows-x64-setup.exe
+          if-no-files-found: error

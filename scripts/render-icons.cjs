@@ -18,3 +18,9 @@ const small = source.replace(
 if (small === source) throw new Error('Missing star transform in ui/brand.svg');
 render(source, 1024, 'assets/app-icon.png');
 render(small, 256, 'assets/logo.png');
+
+// Windows supports a 256px PNG entry in the ICO container.
+const png = readFileSync('assets/logo.png');
+const header = Buffer.from([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0]);
+header.writeUInt32LE(png.length, 14);
+writeFileSync('assets/icon.ico', Buffer.concat([header, png]));

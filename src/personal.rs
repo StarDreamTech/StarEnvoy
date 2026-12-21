@@ -203,7 +203,8 @@ impl Personal {
             ensure!(!stop.load(Ordering::SeqCst), "用户已停止");
             ensure!(
                 start.elapsed() < WAIT,
-                "连接或确认超时，请检查 Chrome 中的星使扩展是否已启用并更新到 2.5.0，再重新开始任务"
+                "连接或确认超时，请检查 Chrome 中的星使扩展是否已启用并更新到 {}，再重新开始任务",
+                env!("CARGO_PKG_VERSION")
             );
             Ok(())
         };

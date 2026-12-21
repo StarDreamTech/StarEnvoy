@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod browser;
 mod engine;
+mod extension;
 mod model;
 mod personal;
 mod requirements;
@@ -228,14 +229,8 @@ fn show_folder(app: State<App>) -> Reply<()> {
 }
 
 #[tauri::command]
-fn show_extension() -> Reply<()> {
-    let exe = std::env::current_exe().map_err(err)?;
-    let folder = exe
-        .ancestors()
-        .take(5)
-        .map(|root| root.join("StarEnvoy-Extension"))
-        .find(|p| p.join("manifest.json").is_file())
-        .ok_or("请将 StarEnvoy-Extension 文件夹与应用放在同一目录")?;
+fn show_extension(app: tauri::AppHandle) -> Reply<()> {
+    let folder = extension::prepare(&app.path().app_local_data_dir().map_err(err)?).map_err(err)?;
     open::that(folder).map_err(err)
 }
 #[tauri::command]
@@ -272,6 +267,11 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let store = Store::init(data_dir(app)?)?;
+            // Refresh the unpacked extension in place after an application upgrade.
+            // The folder button retries and reports errors without blocking dedicated mode.
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let _ = extension::prepare(&dir);
+            }
             // Register before the extension starts watching on first install.
             // A registration failure is reported by pair() at task start.
             if store.load().is_ok_and(|opt| opt.personal_browser) {

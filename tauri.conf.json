@@ -27,5 +27,15 @@
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; script-src 'self'"
     }
   },
-  "bundle": { "active": true, "icon": ["assets/app-icon.png"] }
+  "bundle": {
+    "active": true,
+    "icon": ["assets/app-icon.png", "assets/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    }
+  }
 }
