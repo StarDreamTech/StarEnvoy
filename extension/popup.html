@@ -2,19 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>星使 · 连接此页</title>
+  <title>星使 · 授权本次任务</title>
   <link rel="stylesheet" href="popup.css">
   <script src="popup.js" defer></script>
 </head>
 <body>
-  <header><img src="icon.png" width="38" height="38" alt=""><div>星使 <small>StarEnvoy</small></div></header>
-  <p id="message" aria-live="polite">在星使选择「常用浏览器」并开始任务，粘贴一次性配对码。</p>
-  <form hidden>
-    <input id="code" type="text" autocomplete="off" aria-label="配对码" placeholder="00000-000000" required maxlength="16" inputmode="numeric" autofocus>
-    <label><input type="checkbox" id="allow">本次允许星使按已确认的设置发起沟通</label>
-    <button id="start" type="submit">连接当前 BOSS 页</button>
-  </form>
-  <button id="stop" hidden>断开连接</button>
-  <footer>只连接本机 · 只操作本次选中的职位列表</footer>
+  <header><img src="icon.png" width="38" height="38" alt="">星使 <small>StarEnvoy · 2.2</small></header>
+  <p id="message" aria-live="polite">正在检查本机星使任务…</p>
+  <section hidden><strong id="city"></strong><div id="queries"></div></section>
+  <button id="start" hidden></button>
+  <button id="stop" hidden>停止本次任务</button>
+  <footer>只操作新建的 BOSS 任务页，保留原页面</footer>
 </body>
 </html>

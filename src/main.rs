@@ -93,7 +93,7 @@ fn start(
         let mut resume_query = None;
         let result = if options.personal_browser {
             emit(Event::Log(
-                "等待常用浏览器扩展连接，配对码 3 分钟内有效".into(),
+                "正在连接常用浏览器，请在星使扩展中授权本次任务".into(),
             ));
             Personal::pair(&options, &stop, &emit).and_then(|page| {
                 Run {
@@ -259,6 +259,14 @@ fn data_dir(app: &tauri::App) -> tauri::Result<PathBuf> {
 }
 
 fn main() {
+    if let Some(origin) = std::env::args().nth(1)
+        && origin.starts_with("chrome-extension://")
+    {
+        if personal::native_host(&origin).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .setup(|app| {
             let store = Store::init(data_dir(app)?)?;

@@ -1,34 +1,30 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const form = document.querySelector('form');
-const initial = $('message').textContent;
-let refresh;
-async function send(msg) {
-  clearTimeout(refresh);
+let timer, ticket;
+
+async function send(type) {
+  clearTimeout(timer);
   $('start').disabled = true;
-  const state = await chrome.runtime.sendMessage(msg).catch(() => ({ error: '扩展未就绪，请重新打开。' }));
+  const state = await chrome.runtime.sendMessage({ type, ticket })
+    .catch(() => ({ error: '扩展未就绪，请在扩展管理页重新加载星使。' }));
   $('start').disabled = false;
-  form.hidden = !!state.connected;
-  $('stop').hidden = !state.connected;
-  $('message').className = state.error ? 'error' : '';
-  $('message').textContent = state.error || (state.connected
-    ? (state.limit ? '本次最多沟通 ' + state.limit + ' 个岗位。' : '已连接，仅采集。') + '请保持职位列表页处于选中状态，任务结束后会自动断开。'
-    : initial);
-  if (state.connected) {
-    $('code').value = '';
-    $('allow').checked = false;
-    refresh = setTimeout(() => send({ type: 'state' }), 1000);
-  } else {
-    $('code').focus();
+  ticket = state?.ticket;
+  $('stop').hidden = !state?.connected;
+  $('start').hidden = !!state?.connected || !!state?.stopped;
+  document.querySelector('section').hidden = !ticket;
+  if (!ticket) {
+    $('message').textContent = state?.stopped ? '任务已断开。' : state?.error || '请重新打开扩展。';
+    $('start').textContent = '重新检查任务';
+    return;
   }
+  $('city').textContent = state.cityName + ' · ' + state.queries.length + ' 个搜索词';
+  $('queries').textContent = state.queries.join('、');
+  const mode = state.contacts ? '最多沟通 ' + state.contacts + ' 个岗位，间隔至少 ' + state.interval + ' 秒。'
+    : '仅采集符合条件的岗位，不发消息。';
+  $('message').textContent = (state.connected ? '已授权，可切换标签页。' : '') + mode;
+  $('start').textContent = state.contacts ? '授权搜索并打招呼' : '授权搜索并采集';
+  if (state.connected) timer = setTimeout(() => send('state'), 1200);
 }
-form.onsubmit = (e) => {
-  e.preventDefault();
-  send({ type: 'connect', code: $('code').value.replace(/[\s-]/g, ''), allowContact: $('allow').checked });
-};
-$('stop').onclick = () => {
-  $('allow').checked = false;
-  $('code').value = '';
-  send({ type: 'stop' });
-};
-send({ type: 'state' });
+$('start').onclick = () => send(ticket ? 'authorize' : 'preview');
+$('stop').onclick = () => send('stop');
+send('preview');

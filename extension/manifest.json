@@ -1,18 +1,18 @@
 {
   "manifest_version": 3,
   "name": "星使 · BOSS 标签页助手",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "minimum_chrome_version": "116",
-  "description": "把当前 BOSS 职位搜索页连接到本机星使。只在本次配对期间运行。",
+  "description": "授权本机星使在独立的 BOSS 任务页搜索职位，按本次设置筛选和沟通。",
   "permissions": [
-    "activeTab",
+    "nativeMessaging",
     "scripting"
   ],
   "icons": {
     "128": "icon.png"
   },
   "action": {
-    "default_title": "星使 · 连接此页",
+    "default_title": "星使 · 授权本次任务",
     "default_popup": "popup.html",
     "default_icon": "icon.png"
   },
@@ -20,7 +20,10 @@
     "service_worker": "worker.js"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*"
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'"
   },
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnziHM5YBR3c3AyYGFcPMTBF6/GafkY0ZWxepsL9wQz9LtGVvjuCFzqEgW6ZRplEpxhL6EWYUFgqk0isJHmqZvy0mo0RqxDD2410ZzSGvyzrGlnT3t+1YHeLZPOSVm0m0QlS1iziMUGBMwypNlDqc+3VMOKqhc2OoEHEvcRmZwToYKgmmWgVTq8tgPYQBIptQU0F7/Rud7ivzU4m8JVyc9jmpF9KSNEE9wyOFhDoKmdVZlfhWfTNwjin2mYjBE6npZZVDLkj4z2YwehA64uRkMvvLpEbD7IHZEPN/Fw4rj0kQ8wi/vLZWgCd8dk8rh1ePLtKjVUrzmOwXn5YGg9fYCQIDAQAB"
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnziHM5YBR3c3AyYGFcPMTBF6/GafkY0ZWxepsL9wQz9LtGVvjuCFzqEgW6ZRplEpxhL6EWYUFgqk0isJHmqZvy0mo0RqxDD2410ZzSGvyzrGlnT3t+1YHeLZPOSVm0m0QlS1iziMUGBMwypNlDqc+3VMOKqhc2OoEHEvcRmZwToYKgmmWgVTq8tgPYQBIptQU0F7/Rud7ivzU4m8JVyc9jmpF9KSNEE9wyOFhDoKmdVZlfhWfTNwjin2mYjBE6npZZVDLkj4z2YwehA64uRkMvvLpEbD7IHZEPN/Fw4rj0kQ8wi/vLZWgCd8dk8rh1ePLtKjVUrzmOwXn5YGg9fYCQIDAQAB",
+  "host_permissions": [
+    "https://www.zhipin.com/*"
+  ]
 }

@@ -1,5 +1,5 @@
-// A single short-lived WebSocket for an explicitly paired extension tab.
-// The extension accepts fixed job commands only, never JavaScript or a URL to open.
+// Chrome launches the same executable in native-messaging mode. Only the
+// desktop starts tasks. The browser never needs a port, PIN or a profile path.
 use crate::{
     browser::page_result,
     engine::{Event, Page},
@@ -8,143 +8,266 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::ErrorKind,
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    fs::{self, File},
+    io::{self, ErrorKind, Read, Write},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{
-    Message, WebSocket, accept_hdr_with_config,
-    handshake::server::{ErrorResponse, Request, Response},
-    protocol::WebSocketConfig,
-};
+use tempfile::NamedTempFile;
 use url::Url;
 
-// Derived from the extension's public manifest key, independent of the install directory.
-const ORIGIN: &str = "chrome-extension://hiciejiidpnfmjalfldpbnjblgcccobe";
+const ORIGIN: &str = "chrome-extension://hiciejiidpnfmjalfldpbnjblgcccobe/";
+const HOST: &str = "com.stardreamfly.starenvoy";
 const WAIT: Duration = Duration::from_secs(180);
-const MAX_SIZE: usize = 4 * 1024 * 1024;
+const MAX_SIZE: usize = 1024 * 1024;
+const IDLE: &str = "请先在星使 2.2 的「常用浏览器」模式开始任务，再打开扩展。";
 
-pub struct Personal {
-    socket: WebSocket<TcpStream>,
-    id: u64,
-    contact: bool,
+fn home() -> Result<PathBuf> {
+    std::env::home_dir().context("找不到用户目录")
 }
 
-fn accept(stream: TcpStream, host: &str, path: &str) -> Option<WebSocket<TcpStream>> {
-    stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .ok()?;
-    let guard = |req: &Request, response: Response| {
-        let headers = req.headers();
-        if headers.get("Origin").is_some_and(|v| v == ORIGIN)
-            && headers.get("Host").is_some_and(|v| v == host)
-            && req.uri().path() == path
-            && req.uri().query().is_none()
-        {
-            Ok(response)
-        } else {
-            let mut rejected = ErrorResponse::new(None);
-            *rejected.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
-            Err(rejected)
-        }
+fn bridge_dir() -> Result<PathBuf> {
+    Ok(home()?.join(".starenvoy"))
+}
+
+fn register(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut file = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(
+        &mut file,
+        &json!({
+            "name": HOST, "description":"StarEnvoy desktop", "type":"stdio",
+            "path":std::env::current_exe()?, "allowed_origins":[ORIGIN]
+        }),
+    )?;
+    let path = dir.join(format!("{HOST}.json"));
+    file.persist(&path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let status = std::process::Command::new("reg")
+            .args([
+                "add",
+                &format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{HOST}"),
+                "/ve",
+                "/t",
+                "REG_SZ",
+                "/d",
+            ])
+            .arg(path)
+            .arg("/f")
+            .creation_flags(0x08000000)
+            .status()?;
+        ensure!(status.success(), "无法注册星使浏览器助手");
+    }
+    Ok(())
+}
+
+fn register_chrome() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let dir = home()?.join("Library/Application Support/Google/Chrome/NativeMessagingHosts");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let dir = home()?.join(".config/google-chrome/NativeMessagingHosts");
+    #[cfg(windows)]
+    let dir = bridge_dir()?;
+    register(&dir)
+}
+
+fn write_frame(mut out: impl Write, value: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(bytes.len() <= MAX_SIZE, "发给扩展的岗位内容过长");
+    out.write_all(&(bytes.len() as u32).to_ne_bytes())?;
+    out.write_all(&bytes)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn read_frame(mut input: impl Read) -> Result<Value> {
+    let mut size = [0; 4];
+    input.read_exact(&mut size)?;
+    let size = u32::from_ne_bytes(size) as usize;
+    ensure!((1..=4 * MAX_SIZE).contains(&size), "扩展回复长度异常");
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+// A private, temporary rendezvous file lets the native host discover only
+// this user's pending task. No HTTP/WebSocket endpoint is exposed to websites.
+fn connect(dir: &Path) -> Result<TcpStream> {
+    let data = fs::read(dir.join("pending"))?;
+    ensure!(data.len() == 34, "任务已过期");
+    let port = u16::from_be_bytes([data[0], data[1]]);
+    let mut stream =
+        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2))?;
+    stream.write_all(&data[2..])?;
+    Ok(stream)
+}
+
+pub fn native_host(origin: &str) -> Result<()> {
+    ensure!(origin == ORIGIN, "扩展来源不匹配");
+    let Ok(mut stream) = connect(&bridge_dir()?) else {
+        return write_frame(io::stdout().lock(), &json!({"error":IDLE}));
     };
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_SIZE))
-        .max_frame_size(Some(MAX_SIZE));
-    accept_hdr_with_config(stream, guard, Some(config)).ok()
+    let mut replies = stream.try_clone()?;
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut replies);
+        let _ = replies.shutdown(Shutdown::Both);
+    });
+    // Flush every frame explicitly, even when stdout is a buffered pipe.
+    let mut out = io::stdout().lock();
+    loop {
+        match read_frame(&mut stream) {
+            Ok(command) => write_frame(&mut out, &command)?,
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == ErrorKind::UnexpectedEof) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub struct Personal {
+    socket: TcpStream,
+    id: u64,
+    contact: bool,
+    urls: std::vec::IntoIter<(String, Url)>,
+    _lock: File,
 }
 
 impl Personal {
     pub fn pair(opt: &Options, stop: &AtomicBool, emit: &dyn Fn(Event)) -> Result<Self> {
-        let listener =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("无法在本机建立星使扩展连接")?;
+        Self::listen(&bridge_dir()?, opt, stop, emit, register_chrome)
+    }
+
+    fn listen(
+        dir: &Path,
+        opt: &Options,
+        stop: &AtomicBool,
+        emit: &dyn Fn(Event),
+        register_host: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
+        let urls = opt.urls()?;
+        fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let lock = File::create(dir.join("bridge.lock"))?;
+        lock.try_lock()
+            .context("另一个星使任务正在使用常用浏览器")?;
+        register_host().context("无法注册 Chrome 本机助手，请检查目录权限")?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
-        let addr = listener.local_addr()?;
-        let pin = rand::random_range(100_000..=999_999);
-        let path = format!("/starenvoy/v1/{pin}");
-        emit(Event::Pairing(format!("{:05}-{pin}", addr.port())));
+        let secret = rand::random::<[u8; 32]>();
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        tmp.write_all(&listener.local_addr()?.port().to_be_bytes())?;
+        tmp.write_all(&secret)?;
+        tmp.persist(dir.join("pending"))?;
+        // Keep the named file guard alive until authorized, stopped or timed out.
+        let pending = tempfile::TempPath::try_from_path(dir.join("pending"))?;
+        let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),
+            "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
+            "city":opt.city_code(),"cityName":opt.city,
+            "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
+        emit(Event::Pairing);
         let start = Instant::now();
-        let mut attempts = 0;
-        let mut socket = loop {
+        let check = || -> Result<()> {
             ensure!(!stop.load(Ordering::SeqCst), "用户已停止");
-            ensure!(start.elapsed() < WAIT, "配对码已过期，请重新开始任务");
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if let Some(socket) = accept(stream, &addr.to_string(), &path) {
-                        break socket;
-                    }
-                    attempts += 1;
-                    ensure!(attempts < 5, "配对失败次数过多，请重新开始任务");
-                }
+            ensure!(
+                start.elapsed() < WAIT,
+                "等待授权超时，请重新开始任务并点击 Chrome 的星使扩展"
+            );
+            Ok(())
+        };
+        let socket = 'accept: loop {
+            check()?;
+            let mut socket = match listener.accept() {
+                Ok((stream, _)) => stream,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(75))
+                    thread::sleep(Duration::from_millis(75));
+                    continue;
                 }
                 Err(e) => return Err(e.into()),
+            };
+            socket.set_nonblocking(false)?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+            socket.set_nodelay(true)?;
+            let mut proof = [0; 32];
+            if socket.read_exact(&mut proof).is_err() || proof != secret {
+                continue;
             }
+            if write_frame(&socket, &hello).is_err() {
+                continue;
+            }
+            emit(Event::Log("已连接星使扩展，等待确认本次授权".into()));
+            socket.set_read_timeout(Some(Duration::from_millis(150)))?;
+            loop {
+                check()?;
+                match socket.peek(&mut [0]) {
+                    Ok(0) => continue 'accept,
+                    Ok(_) => break,
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => (),
+                    Err(_) => continue 'accept,
+                }
+            }
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let reply = read_frame(&socket).context("未收到完整授权")?;
+            check()?;
+            ensure!(
+                reply["id"] == 1 && page_result(reply)? == true,
+                "扩展未授权本次操作"
+            );
+            break socket;
         };
+        drop(pending);
         drop(listener);
-        ensure!(!stop.load(Ordering::SeqCst), "用户已停止");
-        ensure!(start.elapsed() < WAIT, "配对码已过期，请重新开始任务");
-        socket
-            .get_mut()
-            .set_read_timeout(Some(Duration::from_secs(8)))?;
-        let mut page = Self {
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        emit(Event::Status("已授权，正在新建独立搜索页…".into()));
+        Ok(Self {
             socket,
-            id: 0,
+            id: 1,
             contact: opt.auto_contact,
-        };
-        let hello = json!({"action":"hello","search":{"query":opt.query,"city":opt.city_code()},
-            "contacts":if opt.auto_contact { opt.max_contacts } else { 0 },
-            "interval":opt.contact_interval});
-        ensure!(page.exchange(hello)? == true, "浏览器未确认本次任务");
-        emit(Event::Status("常用浏览器已连接，正在核对岗位列表…".into()));
-        Ok(page)
+            urls: urls.into_iter(),
+            _lock: lock,
+        })
     }
 
     fn exchange(&mut self, mut command: Value) -> Result<Value> {
         self.id += 1;
         command["id"] = json!(self.id);
-        self.socket
-            .send(Message::Text(command.to_string().into()))
-            .context("与常用浏览器的连接已断开")?;
-        let start = Instant::now();
-        loop {
-            ensure!(
-                start.elapsed() < Duration::from_secs(10),
-                "星使扩展响应超时"
-            );
-            match self
-                .socket
-                .read()
-                .context("星使扩展未响应，请检查原标签页")?
-            {
-                Message::Text(text) if text == "ping" => continue,
-                Message::Text(text) => {
-                    let reply: Value = serde_json::from_str(&text)?;
-                    ensure!(reply["id"] == self.id, "星使扩展回复顺序异常，已停止任务");
-                    return page_result(reply);
-                }
-                Message::Ping(_) | Message::Pong(_) => continue,
-                _ => bail!("已断开常用浏览器，请保持 BOSS 搜索页处于选中状态"),
-            }
-        }
+        write_frame(&self.socket, &command).context("与常用浏览器的连接已断开")?;
+        let reply =
+            read_frame(&self.socket).context("扩展未响应或已断开，请检查任务页和扩展状态")?;
+        ensure!(reply["id"] == self.id, "扩展回复顺序异常，已停止任务");
+        page_result(reply)
     }
 }
 
 impl Page for Personal {
-    fn navigate(&mut self, _: &Url) -> Result<()> {
-        bail!("常用浏览器模式只读取你选中的搜索页")
+    fn navigate(&mut self, url: &Url) -> Result<()> {
+        let (_, expected) = self.urls.next().context("未授权新的搜索词")?;
+        ensure!(url == &expected, "搜索条件未授权");
+        ensure!(
+            self.exchange(json!({"action":"search"}))? == true,
+            "无法创建搜索任务页"
+        );
+        Ok(())
     }
 
     fn action(&mut self, command: Value) -> Result<Value> {
         match command["action"].as_str() {
             Some("cards" | "scroll" | "select" | "detail") => (),
             Some("contact" | "outcome") if self.contact => (),
-            _ => bail!("本次配对没有授权该操作"),
+            _ => bail!("本次任务没有授权该操作"),
         }
         self.exchange(command)
     }
@@ -152,7 +275,8 @@ impl Page for Personal {
 
 impl Drop for Personal {
     fn drop(&mut self) {
-        let _ = self.socket.close(None);
+        let _ = write_frame(&self.socket, &json!({"action":"done","id":self.id+1}));
+        let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
 
@@ -160,70 +284,96 @@ impl Drop for Personal {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use tungstenite::client::IntoClientRequest;
 
     #[test]
-    fn cancel_while_waiting_drops_listener() {
+    fn cancel_and_invalid_origin_cannot_start_a_task() {
+        assert!(native_host("chrome-extension://wrong/").is_err());
+        let dir = tempfile::tempdir().unwrap();
         let stop = AtomicBool::new(false);
-        let result = Personal::pair(&Options::default(), &stop, &|event| {
-            if let Event::Pairing(_) = event {
-                stop.store(true, Ordering::SeqCst);
-            }
-        });
+        let result = Personal::listen(
+            dir.path(),
+            &Options::default(),
+            &stop,
+            &|event| {
+                if matches!(event, Event::Pairing) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            },
+            || Ok(()),
+        );
         assert_eq!(result.err().unwrap().to_string(), "用户已停止");
+        assert!(connect(dir.path()).is_err());
     }
 
     #[test]
-    fn only_paired_extension_can_read_and_code_is_single_use() {
+    fn native_frames_reject_oversize_and_truncation() {
+        assert!(read_frame(&u32::MAX.to_ne_bytes()[..]).is_err());
+        assert!(read_frame(&[1u8, 0, 0, 0][..]).is_err());
+        assert!(write_frame(Vec::new(), &json!("a".repeat(MAX_SIZE))).is_err());
+    }
+
+    #[test]
+    fn authorization_is_one_shot_and_commands_follow_the_search_plan() {
+        let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
+        let path = dir.path().to_owned();
         let server = thread::spawn(move || {
-            let mut page = Personal::pair(&Options::default(), &AtomicBool::new(false), &|event| {
-                if let Event::Pairing(code) = event {
-                    tx.send(code).unwrap();
-                }
-            })
+            let opt = Options::default();
+            let mut page = Personal::listen(
+                &path,
+                &opt,
+                &AtomicBool::new(false),
+                &|event| {
+                    if matches!(event, Event::Pairing) {
+                        tx.send(()).unwrap();
+                    }
+                },
+                || Ok(()),
+            )
             .unwrap();
             assert!(page.action(json!({"action":"contact"})).is_err());
             assert!(page.action(json!({"action":"navigate"})).is_err());
+            page.navigate(&opt.urls().unwrap()[0].1).unwrap();
             assert_eq!(page.action(json!({"action":"cards"})).unwrap(), json!([]));
             assert!(page.action(json!({"action":"scroll"})).is_err());
         });
-        let code = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let (port, pin) = code.split_once('-').unwrap();
-        let addr = format!("127.0.0.1:{port}");
-        let connect = |origin: &str, code: &str| {
-            let mut req = format!("ws://{addr}/starenvoy/v1/{code}")
-                .into_client_request()
-                .unwrap();
-            req.headers_mut().insert("Origin", origin.parse().unwrap());
-            let stream = TcpStream::connect(&addr).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(4)))
-                .unwrap();
-            tungstenite::client(req, stream)
-        };
-        assert!(connect("https://www.zhipin.com", pin).is_err());
-        assert!(connect(ORIGIN, "000000").is_err());
-        let (mut client, _) = connect(ORIGIN, pin).unwrap();
-        for (id, action) in [(1, "hello"), (2, "cards"), (3, "scroll")] {
-            let msg = client.read().unwrap();
-            let cmd: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut first = connect(dir.path()).unwrap();
+        assert_eq!(read_frame(&mut first).unwrap()["id"], 1);
+        drop(first);
+        let mut socket = connect(dir.path()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        for (id, action) in [
+            (1, "hello"),
+            (2, "search"),
+            (3, "cards"),
+            (4, "scroll"),
+            (5, "done"),
+        ] {
+            let cmd = read_frame(&mut socket).unwrap();
             assert_eq!(cmd["action"], action);
             assert_eq!(cmd["id"], id);
-            let reply = match action {
-                "hello" => {
-                    assert_eq!(cmd["contacts"], 0);
-                    assert_eq!(cmd["search"], json!({"query":"Python","city":"101210100"}));
-                    assert!(TcpStream::connect(&addr).is_err());
-                    json!({"id":id,"data":true})
-                }
-                "cards" => {
-                    client.send(Message::text("ping")).unwrap();
-                    json!({"id":id,"data":[]})
-                }
-                _ => json!({"id":id+1,"data":true}),
+            if action == "hello" {
+                assert_eq!(cmd["queries"], json!(["Python", "全栈", "Python后端"]));
+                assert_eq!(cmd["contacts"], 0);
+            } else {
+                assert!(connect(dir.path()).is_err());
+            }
+            if action == "done" {
+                break;
+            }
+            let data = if action == "cards" {
+                json!([])
+            } else {
+                json!(true)
             };
-            client.send(Message::text(reply.to_string())).unwrap();
+            write_frame(
+                &socket,
+                &json!({"id": if action=="scroll" {999} else {id},"data":data}),
+            )
+            .unwrap();
         }
         server.join().unwrap();
     }

@@ -249,6 +249,7 @@ struct MockPage<'a> {
     blocked_at: Option<&'static str>,
     outcome: &'static str,
     button: &'static str,
+    preflight: &'static str,
     description: &'static str,
     actions: Vec<String>,
     visits: usize,
@@ -263,6 +264,7 @@ impl Default for MockPage<'_> {
             initial_states: Default::default(),
             blocked_at: None,
             button: "clicked",
+            preflight: "ready",
             outcome: "new",
             description: "需要 Rust",
             actions: vec![],
@@ -304,7 +306,7 @@ impl Page for MockPage<'_> {
                 if let Some(flag) = self.stop_after_detail {
                     flag.store(true, Ordering::SeqCst)
                 }
-                json!({"detail":{"description":self.description,"status":"已读取"},"hr":{"active":"刚刚活跃"}})
+                json!({"button":self.preflight,"detail":{"description":self.description,"status":"已读取"},"hr":{"active":"刚刚活跃"}})
             }
             "contact" => json!(self.button),
             "outcome" if self.outcome == "error" => bail!("断开"),
@@ -505,6 +507,24 @@ fn interrupted_send_is_durable_and_never_replayed() {
     assert!(!store.recover().unwrap());
 }
 #[test]
+fn existing_conversation_detected_in_detail_never_receives_contact_command() {
+    let (_dir, store) = temp();
+    let (result, stats, actions, jobs, _) = simulate(
+        &store,
+        &options(),
+        MockPage {
+            preflight: "old",
+            ..Default::default()
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!((stats.matched, stats.contacted), (2, 0));
+    assert!(jobs.iter().all(|job| job.status == OLD));
+    assert!(!actions.iter().any(|a| a == "contact" || a == "outcome"));
+    assert_eq!(store.contacted().unwrap().0.len(), 2);
+}
+
+#[test]
 fn already_contacted_does_not_increment_new_count() {
     let (_dir, store) = temp();
     let (_, s, _, _, _) = simulate(
@@ -668,7 +688,7 @@ fn login_during_receipt_preserves_uncertain_result_and_prevents_replay() {
 }
 
 #[test]
-fn personal_mode_never_navigates_or_switches_keywords() {
+fn personal_search_switches_keywords_deduplicates_and_obeys_cap() {
     let (_dir, store) = temp();
     let opt = Options {
         personal_browser: true,
@@ -679,8 +699,8 @@ fn personal_mode_never_navigates_or_switches_keywords() {
     };
     let (r, s, actions, _, visits) = simulate(&store, &opt, MockPage::default());
     assert!(r.is_ok());
-    assert_eq!((visits, s.scanned, s.contacted), (0, 2, 0));
-    assert_eq!(actions, ["cards"]);
+    assert_eq!((visits, s.scanned, s.contacted), (2, 2, 0));
+    assert_eq!(actions, ["cards", "cards"]);
     store.save(&opt).unwrap();
     assert!(store.load().unwrap().personal_browser);
 
@@ -691,6 +711,27 @@ fn personal_mode_never_navigates_or_switches_keywords() {
     };
     let (r, s, actions, _, visits) = simulate(&store, &contact, MockPage::default());
     assert!(r.is_ok());
-    assert_eq!((visits, s.contacted), (0, 1));
+    assert_eq!((visits, s.contacted), (1, 1));
     assert_eq!(actions, ["cards", "select", "detail", "contact", "outcome"]);
+}
+
+#[test]
+fn missing_button_stops_before_creating_a_contact_record() {
+    for preflight in ["missing", "no_link"] {
+        let (_dir, store) = temp();
+        let (r, stats, actions, _, _) = simulate(
+            &store,
+            &options(),
+            MockPage {
+                preflight,
+                ..Default::default()
+            },
+        );
+        assert!(r.unwrap_err().to_string().contains("未点击沟通"));
+        assert_eq!(stats.contacted, 0);
+        assert_eq!(actions.iter().filter(|x| *x == "detail").count(), 20);
+        assert!(!actions.contains(&"contact".into()));
+        assert!(!store.recover().unwrap());
+        assert!(!store.path().exists());
+    }
 }

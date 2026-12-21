@@ -85,12 +85,14 @@
     check(changed(personal).error && !clicks, 'personal tab rejects a different city');
     const inTab = Function('location', 'document', 'return (' + source + '\n)');
     const url = new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100');
-    check(inTab(url, { visibilityState: 'hidden' })(personal).error, 'hidden personal tab');
     const visiblePage = {
       visibilityState: 'visible', body: document.body,
       querySelectorAll: (selector) => document.querySelectorAll(selector),
     };
     check(inTab(url, visiblePage)(personal).data.length === 1, 'selected personal tab reads jobs');
+    check(inTab(url, { ...visiblePage, visibilityState: 'hidden' })(personal).data.length === 1,
+      'background task tab can read results');
+    check(security({ ...opening, personal: true }).error === 'verification_required', 'stop on verification');
     const card = document.querySelector('.job-card-wrap');
     card.hidden = true;
     check(match(opening).data === null, 'still loading cards');
@@ -131,6 +133,14 @@
       panel.hr.name === '测试招聘人' && panel.hr.active === '本周活跃' && panel.hr.title === '招聘专员',
       'hr',
     );
+    check(panel.button === 'ready' && !clicks, 'inspect contact without sending');
+    chat.disabled = true;
+    check(get('detail', job).button === 'missing', 'disabled contact');
+    chat.disabled = false;
+    const duplicate = chat.cloneNode(true);
+    chat.after(duplicate);
+    check(get('detail', job).button === 'missing', 'ambiguous contact');
+    duplicate.remove();
     Object.assign(job, panel);
     const anchor = document.querySelector('.more-job-btn');
     anchor.href = 'https://www.zhipin.com/job_detail/another.html';
@@ -146,6 +156,7 @@
     check(get('contact', job) === 'changed' && !clicks, 'stale description');
     desc.innerText = job.detail.description;
     chat.innerText = '继续沟通';
+    check(get('detail', job).button === 'old', 'contact already exists');
     check(get('contact', job) === 'old' && !clicks, 'already contacted');
     chat.innerText = '立即沟通';
     notice.innerText = '登录 / 注册';
@@ -178,6 +189,55 @@
     check(get('outcome') === 'new', 'remaining contacts tip');
     notice.innerText = '您已达到沟通上限';
     check(get('outcome') === 'limit', 'limit after click');
+    notice.className = '';
+    notice.replaceChildren();
+    let stays = 0, continues = 0;
+    const next = card.cloneNode(true);
+    next.classList.remove('active');
+    const nextUrl = 'https://www.zhipin.com/job_detail/second.html';
+    next.querySelector('a').href = nextUrl;
+    next.querySelector('.job-info').onclick = () => {
+      card.classList.remove('active');
+      next.classList.add('active');
+      setTimeout(() => { anchor.href = nextUrl; }, 50);
+    };
+    card.after(next);
+    chat.parentElement.classList.add('job-detail-op');
+    chat.className = 'new-style';
+    chat.onclick = () => {
+      clicks++;
+      notice.innerHTML = '<div role="dialog"><button>继续沟通</button><button>留在此页</button></div>';
+      const [go, stay] = notice.querySelectorAll('button');
+      go.onclick = () => continues++;
+      stay.onclick = () => { stays++; notice.replaceChildren(); };
+    };
+    check(get('contact', job) === 'clicked' && clicks === 2, 'scoped button fallback');
+    check(get('outcome') === 'new' && stays === 1 && !continues, 'stay closes dialog');
+    const second = get('cards')[1];
+    check(get('select', second) && next.classList.contains('active'), 'select next card');
+    check(get('detail', second) === null, 'wait for same-title detail refresh');
+    await new Promise((r) => setTimeout(r, 90));
+    Object.assign(second, get('detail', second));
+    check(second.button === 'ready' && get('contact', second) === 'clicked', 'contact next job');
+    check(get('outcome') === 'new' && stays === 2 && !continues && clicks === 3, 'second stay');
+    notice.innerHTML = '<div role="dialog"><button>留在此页</button></div>';
+    check(get('outcome') === 'waiting', 'unrelated dialog is not a successful contact');
+    notice.innerHTML = '<div><h3>已向 BOSS 发送消息</h3><div><div><span>留在此页</span></div><div>继续沟通</div></div></div>';
+    notice.querySelector('span').parentElement.onclick = () => stays++;
+    notice.querySelector('span').parentElement.nextElementSibling.onclick = () => continues++;
+    check(get('outcome') === 'new' && stays === 3 && !continues, 'success dialog without original classes');
+    notice.innerHTML = '<div role="dialog"><h3>已向BOSS发送消息</h3><button disabled><span>留在此页</span></button><button>继续沟通</button></div>';
+    check(get('outcome') === 'waiting', 'disabled stay button');
+    const stay = notice.querySelector('button');
+    stay.disabled = false;
+    stay.after(stay.cloneNode(true));
+    check(get('outcome') === 'waiting', 'two stay buttons are ambiguous');
+    stay.nextElementSibling.remove();
+    stay.onclick = () => stays++;
+    check(get('outcome') === 'new' && stays === 4 && !continues, 'nested button is one choice');
+    notice.replaceChildren();
+    chat.parentElement.classList.remove('job-detail-op');
+    check(get('detail', second).button === 'ready' && clicks === 3, 'header fallback for changed action classes');
     output.textContent = checks + ' checks passed';
   } catch (e) {
     output.textContent = 'FAIL: ' + e.message;

@@ -210,18 +210,6 @@ nav .current:after {
   margin-top: 16px;
   text-align: center;
 }
-.pairRow {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-#code {
-  width: 215px;
-  background: #f2f9fa;
-  text-align: center;
-  font: 21px Menlo, monospace;
-  letter-spacing: 2px;
-}
 #pairHelp {
   display: block;
   margin: 3px auto;

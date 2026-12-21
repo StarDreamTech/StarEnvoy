@@ -54,7 +54,7 @@ pub struct Stats {
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
-    Pairing(String),
+    Pairing,
     Status(String),
     Log(String),
     Stats(Stats),
@@ -70,6 +70,7 @@ pub enum Event {
 struct Panel {
     detail: Detail,
     hr: Hr,
+    button: String,
 }
 
 pub struct Run<'a, P: Page> {
@@ -140,6 +141,7 @@ impl<P: Page> Run<'_, P> {
                 Some("loading") => "等待浏览器加载搜索页",
                 Some("mismatch") => "等待搜索词和城市与设置一致",
                 Some("unreadable") => "岗位卡片缺少可识别的标题",
+                Some("no_links") => "岗位卡片缺少可核对的职位链接",
                 None if result.is_null() => "搜索条件已匹配，等待岗位卡片",
                 _ => bail!("岗位列表返回格式异常"),
             };
@@ -170,14 +172,41 @@ impl<P: Page> Run<'_, P> {
                 continue;
             }
             let panel: Panel = serde_json::from_value(result)?;
-            if panel.detail.description.trim().is_empty() && n < 19 {
+            let button_missing =
+                self.opt.auto_contact && !matches!(panel.button.as_str(), "ready" | "old");
+            if n < 19 && (panel.detail.description.trim().is_empty() || button_missing) {
                 continue;
+            }
+            if button_missing {
+                let reason = if panel.button == "no_link" {
+                    "无法核对详情链接"
+                } else {
+                    "未找到唯一可用的「立即沟通」或「继续沟通」按钮"
+                };
+                bail!("{} · {reason}，未点击沟通，请检查任务页", job.title);
             }
             job.detail = panel.detail;
             job.hr = panel.hr;
             job.hr.refresh();
+            if panel.button == "old" {
+                job.status = OLD.into();
+            }
+            if self.opt.personal_browser {
+                let state = match panel.button.as_str() {
+                    "ready" => "立即沟通",
+                    "old" => "继续沟通（已联系）",
+                    "no_link" => "无法核对详情链接",
+                    _ => "沟通按钮未就绪",
+                };
+                self.log(format!("详情检查 · {} · {state}", job.title));
+            }
             return Ok(());
         }
+        ensure!(
+            !self.opt.auto_contact,
+            "{} · 详情区未切换到目标岗位，未点击沟通，请检查任务页",
+            job.title
+        );
         job.detail.status = "无法确认详情对应的岗位".into();
         Ok(())
     }
@@ -287,6 +316,8 @@ impl<P: Page> Run<'_, P> {
         self.check()?;
         if duplicate {
             job.status = "有沟通记录".into();
+        } else if self.opt.auto_contact && job.status == OLD {
+            self.store.append(&Record::new(&job, self.opt))?;
         } else if self.opt.auto_contact {
             self.status(format!("正在核对沟通对象 · {}", job.title));
             if let Err(e) = self.contact(&mut job) {
@@ -326,11 +357,6 @@ impl<P: Page> Run<'_, P> {
 
     pub fn execute(&mut self) -> Result<String> {
         let mut urls = self.opt.urls()?;
-        let personal = self.opt.personal_browser;
-        if personal {
-            // The user has already selected one search. Title keywords are filters only.
-            urls.truncate(1);
-        }
         // Reconnecting binds this run to the exact failed search, even if it
         // was a later keyword. Never navigate or enable contact in this mode.
         let current = self.page.current_search();
@@ -355,12 +381,7 @@ impl<P: Page> Run<'_, P> {
         for (query, url) in urls {
             self.check()?;
             self.status(format!("等待岗位列表 · {query}"));
-            if personal {
-                self.log(format!(
-                    "已连接常用浏览器 · {} · {query}（仅当前标签页）",
-                    self.opt.city
-                ));
-            } else if current {
+            if current {
                 self.log(format!(
                     "读取原标签页（仅采集） · {} · {query}",
                     self.opt.city
@@ -372,7 +393,7 @@ impl<P: Page> Run<'_, P> {
             let mut stale = 0;
             for round in 1..=self.opt.max_scrolls {
                 self.status(format!("搜索 {query} · 第 {round} 轮"));
-                let cards = self.cards(round == 1, current || personal)?;
+                let cards = self.cards(round == 1, current)?;
                 if cards.is_empty() {
                     self.log(format!("未找到相关岗位 · {query}"));
                     break;

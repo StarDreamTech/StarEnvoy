@@ -84,9 +84,7 @@ function sync() {
   const personal = $('personal').checked;
   $('install').hidden = !personal;
   $('login').hidden = personal;
-  $('keywordNote').textContent = personal
-    ? '关键词只用于筛选。仅操作你已打开的搜索结果页。'
-    : '每行一个或逗号分隔，也会依次作为搜索词。';
+  $('keywordNote').textContent = '每行一个或逗号分隔，也会依次作为搜索词。';
   const required = auto || !!field('requirement_block_keywords').value.trim();
   const unlimited = field('salary_mode').value === '不限';
   field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
@@ -104,7 +102,7 @@ function readyState() {
   setState(
     '准备就绪',
     $('personal').checked
-      ? '先在常用浏览器搜好职位，开始任务后配对'
+      ? '开始任务后点星使扩展授权，自动在新标签页搜索'
       : field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
   );
 }
@@ -154,13 +152,11 @@ function log(text) {
 function eventReceived({ type, data }) {
   if (type === 'pairing') {
     pairing = true;
-    $('code').value = data;
-    setState('等待配对', '请在 BOSS 搜索页打开星使扩展，粘贴配对码。');
+    setState('等待授权', '请点 Chrome 工具栏的星使扩展，授权本次任务。');
     render();
   }
   if (pairing && (type === 'finished' || type === 'status')) {
     pairing = false;
-    $('code').value = '';
     render();
   }
   if (type === 'log') log(data);
@@ -194,15 +190,6 @@ $('showExtension').onclick = async () => {
   } catch (e) {
     $('extensionHelp').close();
     notice(String(e));
-  }
-};
-$('copyCode').onclick = async () => {
-  $('code').select();
-  try {
-    await navigator.clipboard.writeText($('code').value);
-    notice('已复制本次配对码');
-  } catch {
-    notice(document.execCommand('copy') ? '已复制本次配对码' : '已选中配对码，请手动复制');
   }
 };
 async function start(useCurrent = false) {
@@ -414,13 +401,13 @@ function render() {
   const heading = empty.querySelector('b'),
     hint = empty.querySelector('p');
   if (!hist && pairing) {
-    heading.textContent = '连接常用浏览器中的 BOSS 职位页';
-    hint.textContent = `在 BOSS 选择「${field('city').value}」，搜索「${field('query').value.trim()}」，打开星使扩展并粘贴配对码。` +
-      (field('auto_contact').checked ? '本次需在扩展中勾选允许沟通。' : '本次只采集，不发起沟通。');
+    heading.textContent = '打开 Chrome 的星使扩展，授权本次任务';
+    const action = field('auto_contact').checked ? '授权搜索并打招呼' : '授权搜索并采集';
+    hint.textContent = `点击「${action}」，星使会在新标签页自动搜索「${field('city').value} · ${field('query').value.trim()}」。你可以继续浏览原页面。`;
   } else if (needsLogin) {
     heading.textContent = '请先登录 BOSS 直聘';
     hint.textContent = $('personal').checked
-      ? '请在常用浏览器中登录，搜索后重新配对。'
+      ? '请在 Chrome 登录 BOSS，然后重新开始任务并授权。'
       : '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
   } else if (failed?.resume_query) {
     heading.textContent = failed.message;

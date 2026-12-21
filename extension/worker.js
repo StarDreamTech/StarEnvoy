@@ -1,142 +1,214 @@
 'use strict';
 
-// Chrome serializes this local function for the isolated world. The desktop
-// cannot supply a script, a destination URL or a browser tab ID.
 importScripts('page.js');
 
+const site = 'https://www.zhipin.com';
+const host = 'com.stardreamfly.starenvoy';
 let session;
-const pageAllowed = (tab) => {
-  if (!tab?.active || !tab.url || tab.pendingUrl) return false;
-  const url = new URL(tab.url);
-  return url.origin === 'https://www.zhipin.com' && /^\/web\/geek\/jobs\/?$/.test(url.pathname);
-};
 
-function end(s) {
+function state(s) {
+  const { contacts, interval, cityName, queries } = s.task;
+  return { connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries };
+}
+
+function end(s, error) {
   if (session !== s) return;
   session = null;
-  clearInterval(s.heartbeat);
   clearTimeout(s.timeout);
-  s.socket?.close();
+  s.port?.disconnect();
   chrome.action.setBadgeText({ text: '' });
-  s.answer?.({ error: '连接失败，请检查星使中的配对码和任务状态。' });
+  for (const answer of s.waiters) answer({ error: error || '任务已结束。' });
 }
 
-function fail(s, message) {
-  s.answer?.({ error: message });
-  s.answer = null;
-  end(s);
-}
-
-async function handle(s, event) {
-  if (session !== s) return;
-  const msg = JSON.parse(event.data);
-  if (s.busy || msg.id !== ++s.id) throw new Error('命令顺序异常');
-  s.busy = true;
-  let result;
-  if (s.id === 1) {
-    if (msg.action !== 'hello' || typeof msg.search?.query !== 'string' ||
-        !msg.search.query.trim() || !/^\d{9}$/.test(msg.search.city) ||
-        !Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000 ||
-        !Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) {
-      throw new Error('无法确认任务设置');
-    }
-    const params = new URL((await chrome.tabs.get(s.tabId)).url).searchParams;
-    if (params.get('city') !== msg.search.city || params.get('query') !== msg.search.query) {
-      result = { error: '城市或搜索词不一致，请核对星使设置与当前 BOSS 搜索页。' };
-    } else if (msg.contacts && !s.allowContact) {
-      result = { error: '扩展未授权本次沟通。可关闭自动沟通后重新采集。' };
-    } else {
-      s.search = msg.search;
-      s.limit = msg.contacts;
-      s.interval = msg.interval * 1000;
-      result = { data: true };
-    }
-  } else {
-    const { action, job } = msg;
-    const allowed = ['cards', 'scroll', 'select', 'detail'];
-    if (s.limit && s.allowContact) allowed.push('contact', 'outcome');
-    if (!s.search || !allowed.includes(action)) throw new Error('操作未授权');
-    if (action === 'contact' && (s.pending || s.sent >= s.limit || Date.now() < s.next)) {
-      throw new Error('已达沟通限制');
-    }
-    if (action === 'outcome' && !s.pending) throw new Error('没有待确认的操作');
-    const tab = await chrome.tabs.get(s.tabId);
-    if (session !== s || !pageAllowed(tab)) throw new Error('已离开原页面');
-    const [response] = await chrome.scripting.executeScript({
-      target: { tabId: s.tabId, documentIds: [s.documentId] },
-      world: 'ISOLATED',
-      func: jobPage,
-      args: [{ action, job: job ?? null, search: s.search, personal: true }],
+function startPreview(answer) {
+  const s = {
+    waiters: [answer], id: 0, sent: 0, next: 0, index: 0, authorized: false,
+    ticket: crypto.randomUUID(),
+  };
+  session = s;
+  s.timeout = setTimeout(() => end(s, '星使未响应，请确认桌面端正在等待授权。'), 6000);
+  try {
+    const port = s.port = chrome.runtime.connectNative(host);
+    port.onDisconnect.addListener(() => {
+      const error = chrome.runtime.lastError?.message;
+      if (session !== s) return;
+      end(s, error
+        ? '无法启动本机助手。请在星使 2.2 开始任务，并在扩展管理页重新加载新版扩展。' + error
+        : '任务已结束或授权已过期，请在星使重新开始。');
     });
-    if (response?.documentId !== s.documentId || !response.result) throw new Error('页面已更改');
-    result = response.result;
-    if (action === 'contact' && result.data === 'clicked') {
-      s.pending = true;
-      s.sent++;
-      s.next = Date.now() + s.interval;
-    }
-    if (action === 'outcome' && result.data === 'new') s.pending = false;
-  }
-  if (session !== s) return;
-  s.socket.send(JSON.stringify({ ...result, id: msg.id }));
-  s.busy = false;
-  if (msg.id === 1) {
-    if (result.error) return fail(s, result.error);
-    clearTimeout(s.timeout);
-    chrome.action.setBadgeText({ text: 'ON' });
-    s.heartbeat = setInterval(() => {
-      if (s.socket.readyState === WebSocket.OPEN) s.socket.send('ping');
-    }, 15000);
-    s.answer({ connected: true, limit: s.limit });
-    s.answer = null;
+    port.onMessage.addListener((msg) => {
+      handle(s, msg).catch((e) => {
+        if (session !== s) return;
+        const error = e.message || '扩展操作失败';
+        if (msg?.id) port.postMessage({ id: msg.id, error });
+        else end(s, error);
+        // The desktop closes the port after saving the failure.
+        s.failed = true;
+      });
+    });
+  } catch {
+    end(s, '请在扩展管理页重新加载星使并允许本机消息通信。');
   }
 }
 
-async function connect(s, code) {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!pageAllowed(tab)) return fail(s, '请先切到 BOSS 直聘的职位搜索结果页，再点扩展。');
-  s.tabId = tab.id;
-  s.windowId = tab.windowId;
-  // Pin the top-level document. Reloading the same URL also ends authorization.
-  const [document] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    world: 'ISOLATED',
-    func: () => location.origin === 'https://www.zhipin.com' &&
-      /^\/web\/geek\/jobs\/?$/.test(location.pathname) && window === window.top,
-  });
-  if (session !== s) return;
-  if (!document?.result || !document.documentId) return fail(s, '请刷新搜索页并重新连接。');
-  s.documentId = document.documentId;
-  const port = Number(code.slice(0, 5));
-  if (!/^\d{11}$/.test(code) || port < 1024 || port > 65535) return fail(s, '配对码格式错误。');
-  const socket = new WebSocket('ws://127.0.0.1:' + port + '/starenvoy/v1/' + code.slice(5));
-  s.socket = socket;
-  socket.onmessage = (e) => handle(s, e).catch(() => fail(s, '页面已变化或操作未授权，连接已停止。'));
-  socket.onclose = socket.onerror = () => end(s);
+function preview(s, msg) {
+  if (msg.error) return end(s, msg.error);
+  if (msg.action !== 'hello' || msg.id !== 1 || msg.version !== chrome.runtime.getManifest().version ||
+      !Array.isArray(msg.queries) || !msg.queries.length ||
+      !msg.queries.every((q) => typeof q === 'string' && q.trim()) ||
+      typeof msg.cityName !== 'string' || !/^\d{9}$/.test(msg.city) ||
+      !Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000 ||
+      !Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) {
+    return end(s, '无法确认任务，请使用相同版本的星使桌面端与扩展。');
+  }
+  clearTimeout(s.timeout);
+  s.task = msg;
+  s.id = 1;
+  for (const answer of s.waiters.splice(0)) answer(state(s));
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, answer) => {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return;
-  if (msg.type === 'stop') {
-    if (session) end(session);
-    answer({ connected: false });
-  } else if (msg.type === 'state' || session) {
-    answer({ connected: Boolean(session), limit: session?.limit || 0 });
-  } else if (msg.type === 'connect') {
-    const s = { answer, allowContact: msg.allowContact === true, id: 0, sent: 0, next: 0 };
-    session = s;
-    s.timeout = setTimeout(() => end(s), 10000);
-    connect(s, msg.code).catch(() => fail(s, '无法连接此页，请检查扩展权限和配对码。'));
+  const s = session;
+  if (msg.type === 'preview') {
+    if (s?.task) answer(state(s));
+    else if (s) s.waiters.push(answer);
+    else startPreview(answer);
     return true;
   }
+  if (!s?.task || msg.ticket !== s.ticket) {
+    answer({ error: '本次授权已结束。' });
+  } else if (msg.type === 'stop') {
+    end(s);
+    answer({ stopped: true });
+  } else if (msg.type === 'authorize' && !s.authorized) {
+    s.authorized = true;
+    s.port.postMessage({ id: 1, data: true });
+    chrome.action.setBadgeText({ text: 'ON' });
+    answer(state(s));
+  } else if (msg.type === 'state') {
+    answer(state(s));
+  }
 });
+
+function blocked(u) {
+  if (u.origin !== site) return;
+  if (/^\/web\/user\/?$/.test(u.pathname)) return 'login_required';
+  if (['/web/passport/zp/security.html', '/web/common/security-check.html'].includes(u.pathname)) {
+    return 'verification_required';
+  }
+}
+
+function inspect(tab) {
+  if (!tab?.url || tab.url === 'about:blank') return 'loading';
+  const u = new URL(tab.url);
+  if (u.origin !== site) throw Error('任务页已离开 BOSS 直聘。');
+  const reason = blocked(u);
+  if (reason) throw Error(reason);
+  if (tab.pendingUrl || tab.status === 'loading') return 'loading';
+  if (!/^\/web\/geek\/jobs\/?$/.test(u.pathname)) return 'home';
+  return u.searchParams;
+}
+
+function matches(params, search) {
+  return params instanceof URLSearchParams && params.get('query') === search.query &&
+    params.get('city') === search.city;
+}
+
+async function inspectTask(s) {
+  const tab = await chrome.tabs.get(s.tabId);
+  if (session !== s) throw Error('已断开连接。');
+  if (s.blocked) throw Error(s.blocked);
+  const params = inspect(tab);
+  if (s.reloaded) throw Error('任务页已刷新，已停止操作。请重新开始任务。');
+  return { tab, params };
+}
+
+async function search(s) {
+  const query = s.task.queries[s.index++];
+  if (!query) throw Error('没有更多已授权的搜索词。');
+  const url = new URL('/web/geek/jobs', site);
+  const next = { query, city: s.task.city };
+  url.search = new URLSearchParams({ ...next, industry: '', position: '' });
+  if (!s.tabId) {
+    const tab = await chrome.tabs.create({ url: url.href, active: false });
+    if (!tab?.id) throw Error('无法创建星使任务页。');
+    s.tabId = tab.id;
+  } else {
+    const { params } = await inspectTask(s);
+    if (!s.documentId || !matches(params, s.search)) {
+      throw Error('任务页已更改，已停止切换搜索词。');
+    }
+    s.documentId = null;
+    await chrome.tabs.update(s.tabId, { url: url.href });
+  }
+  s.search = next;
+  return { data: true };
+}
+
+async function runPage(s, { action, job, opening }) {
+  const allowed = ['cards', 'scroll', 'select', 'detail'];
+  if (s.task.contacts) allowed.push('contact', 'outcome');
+  if (!s.search || !allowed.includes(action)) throw Error('操作未授权。');
+  if (action === 'contact' && (s.sent >= s.task.contacts || Date.now() < s.next)) {
+    throw Error('已达本次沟通限制。');
+  }
+  const first = !s.documentId && action === 'cards' && opening === true;
+  if (!first && !s.documentId) throw Error('请先确认岗位列表。');
+  const { tab, params } = await inspectTask(s);
+  if (first && typeof params === 'string') {
+    if (params === 'loading' && !tab.url && tab.status === 'complete' && !tab.pendingUrl) {
+      throw Error('无法访问任务页，请允许扩展访问 www.zhipin.com，并检查是否跳转到其他网站。');
+    }
+    return { data: params };
+  }
+  if (!matches(params, s.search)) {
+    if (first) return { data: 'mismatch' };
+    throw Error('任务页或搜索条件已更改，已停止操作。');
+  }
+  const target = { tabId: s.tabId };
+  if (!first) target.documentIds = [s.documentId];
+  const [response] = await chrome.scripting.executeScript({
+    target, world: 'ISOLATED', func: jobPage,
+    args: [{ action, job: job ?? null, opening: first, search: s.search, personal: true }],
+  }).catch(() => {
+    throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
+  });
+  if (!response?.documentId || (!first && response.documentId !== s.documentId) || !response.result) {
+    throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
+  }
+  const result = response.result;
+  if (first && Array.isArray(result.data)) s.documentId = response.documentId;
+  if (action === 'contact' && result.data === 'clicked') {
+    s.pending = true;
+    s.sent++;
+    s.next = Date.now() + s.task.interval * 1000;
+  }
+  if (action === 'outcome' && result.data === 'new') s.pending = false;
+  return result;
+}
+
+async function handle(s, msg) {
+  if (session !== s) return;
+  if (!s.task) return preview(s, msg);
+  if (msg.action === 'done') return end(s);
+  if (s.failed || !s.authorized || s.busy || msg.id !== ++s.id) throw Error('任务未授权或命令顺序异常。');
+  if (Boolean(s.pending) !== (msg.action === 'outcome')) throw Error('沟通回执状态异常。');
+  s.busy = true;
+  const result = msg.action === 'search' ? await search(s) : await runPage(s, msg);
+  if (session !== s) return;
+  s.busy = false;
+  s.port.postMessage({ ...result, id: msg.id });
+}
 
 chrome.tabs.onRemoved.addListener((id) => {
   if (session?.tabId === id) end(session);
 });
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  if (session && session.windowId === windowId && session.tabId !== tabId) end(session);
-});
+
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (session?.tabId === id && change.status === 'loading') end(session);
+  // A planned keyword switch clears documentId before navigating.
+  const s = session;
+  if (!s || id !== s.tabId) return;
+  if (change.url) s.blocked ||= blocked(new URL(change.url));
+  if (s.documentId && change.status === 'loading') s.reloaded = true;
 });

@@ -1,4 +1,4 @@
-// Runs in the visible BOSS job-list tab. Keep each command synchronous so
+// Runs in the dedicated BOSS job-list tab. Keep each command synchronous so
 // validating the selected job and clicking its own button are one DOM operation.
 function jobPage(req) {
   const boss = location.origin === 'https://www.zhipin.com' || location.origin === 'https://zhipin.com';
@@ -10,21 +10,19 @@ function jobPage(req) {
   const ok = (data) => ({ data });
   const www = location.origin === 'https://www.zhipin.com';
   const jobsPage = www && /^\/web\/geek\/jobs\/?$/.test(location.pathname);
-  if (req.personal && (!jobsPage || document.visibilityState !== 'visible')) {
-    return { error: '请保持已连接的 BOSS 职位列表页可见' };
-  }
   const checking = boss && [
     '/web/passport/zp/security.html',
     '/web/common/security-check.html',
   ].includes(location.pathname);
   const verification = { error: 'verification_required' };
   if (opening && location.href === 'about:blank') return ok('loading');
-  if (checking && !opening) return verification;
+  if (checking && (req.personal || !opening)) return verification;
   if (!boss || (!jobsPage && !opening)) {
     return { error: '已离开 BOSS 搜索页，任务已停止，请检查浏览器' };
   }
   const decode = (s) => s.replace(/[\ue031-\ue03a]/g, (c) => c.charCodeAt(0) - 0xe031);
   const text = (node) => decode(node?.innerText?.trim() || '');
+  const label = (el) => text(el).replace(/\s/g, '');
   const visible = (n) => n && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden';
   const all = (root, css) => Array.from(root.querySelectorAll(css));
   const shown = (root, css) => all(root, css).find(visible);
@@ -60,10 +58,26 @@ function jobPage(req) {
     if (opening) return ok('mismatch');
     return { error: '浏览器的搜索条件已更改，任务已停止' };
   }
-  const dialog = shown(
+  const dialogs = all(
     document,
-    '.chat-block-dialog, .greet-boss-container, .dialog-wrap, [role="dialog"]',
-  );
+    '.chat-block-dialog, .greet-boss-container, .dialog-wrap, .dialog-container, [role="dialog"]',
+  ).filter(visible);
+  // Some versions render an unlabelled popup outside the standard dialog.
+  // Only accept a local container with the exact success title and both choices.
+  const sent = '已向BOSS发送消息';
+  if (body.replace(/\s/g, '').includes(sent)) {
+    const title = all(document.body, 'h2,h3,h4,div,span,p,strong')
+      .find((el) => el.childElementCount === 0 && visible(el) && label(el) === sent);
+    let parent = title?.parentElement;
+    for (let n = 0; n < 5 && parent && parent !== document.body; n++, parent = parent.parentElement) {
+      const content = label(parent);
+      if (content.includes('留在此页') && content.includes('继续沟通')) {
+        if (!parent.querySelector('.job-detail-box, .job-card-wrap')) dialogs.push(parent);
+        break;
+      }
+    }
+  }
+  const dialog = dialogs[0];
   if (
     /达到.{0,6}沟通上限|沟通已达上限|今日沟通次数已满|沟通机会已用完|沟通次数不足|沟通机会不足|明天再来吧/.test(
       body,
@@ -73,8 +87,24 @@ function jobPage(req) {
     return ok('limit');
   }
   if (req.action === 'outcome') {
-    const stay = shown(document, '.greet-boss-container .cancel-btn');
-    if (stay && text(stay).includes('留在此页')) {
+    // The two choices can be siblings inside an outer dialog. Never use
+    // their order or a generic primary/secondary button as the deciding signal.
+    const choices = new Set();
+    for (const root of dialogs) {
+      const content = label(root);
+      if (!root.matches('.greet-boss-container') && !content.includes(sent) &&
+          !content.includes('继续沟通')) continue;
+      const controls = '.cancel-btn, .default-btn, button, a, [role="button"], .btn';
+      for (const el of all(root, controls + ', div, span')) {
+        if (!visible(el) || label(el) !== '留在此页') continue;
+        const button = el.closest(controls);
+        if (button && root.contains(button)) {
+          if (label(button) === '留在此页') choices.add(button);
+        } else if (el.childElementCount === 0) choices.add(el);
+      }
+    }
+    const [stay] = choices;
+    if (choices.size === 1 && !stay.closest(':disabled, .disabled, [aria-disabled="true"]')) {
       stay.click();
       return ok('new');
     }
@@ -85,7 +115,9 @@ function jobPage(req) {
     }
     return ok('waiting');
   }
-  if (dialog && req.action === 'contact') return { error: '有未处理的弹窗，已停止沟通' };
+  if (dialog && (req.action === 'contact' || req.action === 'select')) {
+    return { error: '任务页有未关闭的弹窗，已停止操作，请查看 BOSS 提示' };
+  }
   const canonical = (anchor) => {
     if (!anchor?.href) return '';
     const u = new URL(anchor.href, location.href);
@@ -97,7 +129,8 @@ function jobPage(req) {
   const cards = all(document, cardSelector).filter(
     (n) => visible(n) && !n.parentElement.closest(cardSelector),
   );
-  const anchor = (el) => el.querySelector('a[href*="/job_detail/"]');
+  const anchor = (el) => el.querySelector('a.job-name[href*="/job_detail/"]') ||
+    el.querySelector('a[href*="/job_detail/"]');
   const jobName = (el) => read(el, '.job-name, [class*="job-name"]');
   if (req.action === 'cards') {
     if (!cards.length && /没有找到相关职位|暂无相关职位|未找到相关职位/.test(body)) return ok([]);
@@ -129,7 +162,9 @@ function jobPage(req) {
         };
       })
       .filter((j) => j.title);
-    return ok(jobs.length ? jobs : 'unreadable');
+    if (!jobs.length) return ok('unreadable');
+    if (req.personal && !jobs.some((job) => job.link)) return ok('no_links');
+    return ok(jobs);
   }
   if (req.action === 'scroll') {
     const box = shown(document, '.job-list-container,.job-list-box,.job-list-wrapper');
@@ -145,8 +180,9 @@ function jobPage(req) {
     if (!card) return ok(false);
     card.scrollIntoView({ block: 'nearest' });
     if (!card.matches('.active,.selected,.job-card-active,[aria-selected=true]')) {
-      const target = card.querySelector('.job-info') || anchor(card);
-      if (req.personal && target.closest('a[href]')) return ok(false);
+      const target = [card.querySelector('.job-info'), card.querySelector('.job-card-box'), card]
+        .find((node) => node && !node.closest('a[href]'));
+      if (!target) return ok(false);
       target.click();
     }
     return ok(true);
@@ -156,11 +192,12 @@ function jobPage(req) {
     shown(document, '.job-detail,.job-detail-container,.job-detail-info');
   const mismatch = () => ok(req.action === 'contact' ? 'changed' : null);
   if (!panel || !card) return mismatch();
-  const title = read(panel, '.job-name,.job-title,.name,h3');
+  const title = read(panel, '.job-detail-header .job-name, .job-name, .job-title') ||
+    read(panel, '.job-detail-header h3, .job-detail-header .name');
   if (!same(title, j.title)) return mismatch();
   const panelLink = canonical(
-    panel.querySelector('a.more-job-btn') ||
-      panel.querySelector('a.job-name[href],.job-name a[href],a[href*="/job_detail/"]'),
+    panel.querySelector('a.more-job-btn[href], .job-detail-header a[href*="/job_detail/"]') ||
+      panel.querySelector('a.job-name[href],.job-name a[href]'),
   );
   const company = read(panel, '.company-name, .company-info .name');
   const selected = '.active,.selected,.job-card-active,[aria-selected=true]';
@@ -213,7 +250,7 @@ function jobPage(req) {
       j.hr.name,
     title: hrText.match(/·\s*([^\n]+)/)?.[1]?.trim() || j.hr.title,
     active:
-      read(panel, '.boss-active-time') ||
+      read(panel, '.boss-active-time,.boss-online-tag') ||
       hrText.match(
         /(?:刚刚|今日|本周|本月|最近|\d+(?:分钟|小时|天|周)内|\d+个?月(?:前|内)?|几个月前|近?半年(?:前|内)?)(?:活跃|在线)|活跃于[^\n]*/,
       )?.[0] ||
@@ -232,7 +269,15 @@ function jobPage(req) {
       section('工作地址', ['点击查看地图', '查看更多信息']),
   };
   if (hr.active) hr.name = hr.name.replace(hr.active, '').trim();
-  if (req.action === 'detail') return ok({ detail, hr });
+  const chatButtons = all(panel,
+    '.op-btn-chat, .btn-startchat, :is(.job-detail-op, .job-detail-header) :is(a, button, [role="button"])')
+    .filter((el) => visible(el) && /^(立即沟通|继续沟通)$/.test(label(el)));
+  const chat = chatButtons.length === 1 ? chatButtons[0] : null;
+  const ready = panelLink === j.link && chat && !chat.matches(':disabled,.disabled,[aria-disabled="true"]');
+  if (req.action === 'detail') {
+    const button = !panelLink ? 'no_link' : !ready ? 'missing' : label(chat) === '继续沟通' ? 'old' : 'ready';
+    return ok({ detail, hr, button });
+  }
   if (req.action !== 'contact') return { error: '未知操作' };
   if (!panelLink || panelLink !== j.link) return mismatch();
   if (
@@ -241,10 +286,8 @@ function jobPage(req) {
     ['name', 'title', 'active'].some((k) => j.hr[k] !== hr[k])
   )
     return mismatch();
-  const chat = shown(panel, '.op-btn-chat,.btn-startchat');
-  if (!chat || chat.disabled || chat.matches('.disabled,[aria-disabled="true"]')) return ok('missing');
-  if (text(chat).includes('继续沟通')) return ok('old');
-  if (text(chat) !== '立即沟通') return ok('missing');
+  if (!ready) return ok('missing');
+  if (label(chat) === '继续沟通') return ok('old');
   chat.click();
   return ok('clicked');
 }

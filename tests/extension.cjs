@@ -1,150 +1,248 @@
-// Offline MV3 service worker tests. No browser, network, or real accounts.
+// Offline MV3 tests. Chrome's tab API is simulated. No account or network.
 'use strict';
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-
 const file = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const manifest = JSON.parse(file('extension/manifest.json'));
 const id = Array.from(createHash('sha256').update(Buffer.from(manifest.key, 'base64'))
   .digest('hex').slice(0, 32), (c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
 const root = 'chrome-extension://' + id + '/';
 const sender = { id, url: root + 'popup.html' };
-const hello = { action: 'hello', search: { city: '101020100', query: 'Python' }, contacts: 0, interval: 8 };
+const hello = { action: 'hello', id: 1, version: manifest.version, queries: ['C++ & Rust', '后端'],
+  city: '101020100', cityName: '上海', contacts: 0, interval: 8 };
+const cards = { action: 'cards', opening: true };
 const tick = () => new Promise((r) => setImmediate(r));
 
 function fixture() {
-  const tab = { active: true, id: 12, windowId: 22, url: 'https://www.zhipin.com/web/geek/jobs?city=101020100&query=Python' };
-  const events = {};
+  const events = {}, actions = [], urls = [];
   const on = (key) => ({ addListener(fn) { events[key] = fn; } });
-  const actions = [];
-  let socket;
-  class Socket {
-    constructor(url) {
-      assert.equal(url, 'ws://127.0.0.1:54321/starenvoy/v1/123456');
-      socket = this;
-      this.sent = [];
-    }
-    send(text) { this.sent.push(JSON.parse(text)); }
-    close() { this.closed = true; }
+  const port = { sent: [], onMessage: on('command'), onDisconnect: on('disconnect'),
+    disconnect() { this.closed = true; }, postMessage(msg) { this.sent.push(msg); } };
+  const tab = { id: 91, active: false, status: 'complete' };
+  function navigate(url) {
+    urls.push(url);
+    events.updated(tab.id, { status: 'loading' }, tab);
+    tab.url = url;
+    tab.doc = 'document-' + urls.length;
+    return tab;
   }
   const context = vm.createContext({
-    URL, WebSocket: Socket,
-    setInterval() {}, setTimeout() {}, clearTimeout() {}, clearInterval() {},
+    URL, URLSearchParams, crypto: { randomUUID }, setTimeout() {}, clearTimeout() {},
     importScripts: () => vm.runInContext(file('src/page.js'), context),
     chrome: {
-      runtime: { id, getURL: (s) => root + s, onMessage: on('message') },
+      runtime: {
+        id, getURL: (s) => root + s, onMessage: on('popup'), getManifest: () => manifest,
+        connectNative(name) { assert.equal(name, 'com.stardreamfly.starenvoy'); port.open = true; return port; },
+      },
       action: { setBadgeText() {} },
       tabs: {
-        query: async () => [tab], get: async () => tab,
-        onUpdated: on('updated'), onRemoved: on('removed'), onActivated: on('activated'),
+        // The original tab is deliberately unavailable, even for reading.
+        query: assert.fail,
+        get: async (id) => { assert.equal(id, tab.id); return tab; },
+        create: async ({ url, active }) => {
+          assert.equal(active, false);
+          assert.equal(urls.length, 0);
+          return navigate(url);
+        },
+        update: async (id, { url }) => { assert.equal(id, tab.id); return navigate(url); },
+        onRemoved: on('removed'), onUpdated: on('updated'),
       },
       scripting: {
         async executeScript({ target, func, args, world }) {
           assert.equal(world, 'ISOLATED');
-          assert.equal(target.tabId, 12);
-          if (!args) return [{ documentId: 'fixed', result: true }];
+          assert.equal(target.tabId, tab.id);
           assert.equal(func.name, 'jobPage');
-          assert.deepEqual([...target.documentIds], ['fixed']);
-          const command = args[0];
-          assert.equal(command.personal, true);
-          assert.equal(command.search.query, 'Python');
-          actions.push(command.action);
-          const data = { contact: 'clicked', outcome: 'new', cards: [] }[command.action] ?? true;
-          return [{ documentId: 'fixed', result: { data } }];
+          const cmd = args[0];
+          if (!cmd.opening) assert.deepEqual([...target.documentIds], [tab.doc]);
+          assert.equal(cmd.personal, true);
+          assert.equal(cmd.search.query, new URL(tab.url).searchParams.get('query'));
+          actions.push(cmd.action);
+          const data = { contact: 'clicked', outcome: 'new', cards: [] }[cmd.action] ?? true;
+          return [{ documentId: tab.doc, result: { data } }];
         },
       },
     },
   });
   vm.runInContext(file('extension/worker.js'), context);
-  let reply;
-  let seq = 0;
-  return {
-    tab, events, actions,
-    get socket() { return socket; },
-    get reply() { return reply; },
-    async start(allowContact = false) {
-      events.message({ type: 'connect', code: '54321123456', allowContact }, sender, (v) => reply = v);
-      await tick();
-    },
-    async receive(msg) {
-      await socket.onmessage({ data: JSON.stringify({ ...msg, id: ++seq }) });
-    },
-  };
+  let reply, seq = 1;
+  function popup(type, ticket = reply?.ticket) {
+    events.popup({ type, ticket }, sender, (v) => { reply = v; });
+    return reply;
+  }
+  async function receive(msg) {
+    const before = port.sent.length;
+    events.command({ id: ++seq, ...msg });
+    await tick();
+    return port.sent[before];
+  }
+  async function start(task = hello) {
+    popup('preview');
+    events.command(task);
+    await tick();
+    return reply;
+  }
+  async function ready(task = hello) {
+    await start(task);
+    assert.ok(popup('authorize').connected);
+    assert.equal((await receive({ action: 'search' })).data, true);
+    assert.equal((await receive(cards)).data.length, 0);
+  }
+  return { events, port, tab, actions, urls, start, ready, popup, receive };
 }
 
-test('manifest pins server origin and grants only explicit tab access', () => {
-  assert.ok(file('src/personal.rs').includes(root.slice(0, -1)));
-  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting']);
-  assert.equal(manifest.host_permissions, undefined);
+test('native host is limited to this extension and only the BOSS host is requested', () => {
+  assert.ok(file('src/personal.rs').includes(root));
+  assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting']);
+  assert.deepEqual(manifest.host_permissions, ['https://www.zhipin.com/*']);
   assert.equal(manifest.content_scripts, undefined);
 });
 
-test('rejects other websites, browser pages and lookalike hosts', async () => {
-  for (const url of ['https://www.zhipin.com.evil.invalid/web/geek/jobs',
-    'https://www.zhipin.com/web/user/', 'http://www.zhipin.com/web/geek/jobs', 'chrome://settings/']) {
-    const f = fixture();
-    f.tab.url = url;
-    await f.start();
-    assert.ok(f.reply.error);
-    assert.equal(f.socket, undefined);
-  }
-});
-
-test('only the popup can start a session', async () => {
+test('only our popup can preview or authorize a specific task', async () => {
   const f = fixture();
-  f.events.message({ type: 'connect' }, { id, url: 'https://www.zhipin.com/' }, assert.fail);
-  await tick();
-  assert.equal(f.socket, undefined);
+  f.events.popup({ type: 'preview' }, { id, url: 'https://www.zhipin.com/' }, assert.fail);
+  assert.ok(!f.port.open);
+  const preview = await f.start();
+  assert.equal(preview.connected, false);
+  assert.equal(preview.contacts, 0);
+  assert.ok(f.popup('authorize', 'stale').error);
+  assert.ok((await f.receive({ action: 'search' })).error);
+  assert.equal(f.urls.length, 0);
 });
 
-test('rejects mismatch and missing consent before first job command', async () => {
-  for (const task of [{ ...hello, contacts: 3 }, { ...hello, search: { ...hello.search, city: '101210100' } }]) {
+test('mismatched versions, invalid commands and no task are reported before authorization', async () => {
+  for (const task of [{ ...hello, version: '2.1.0' }, { ...hello, queries: [] },
+    { ...hello, contacts: -1 }, { ...hello, interval: 1 }, { ...hello, city: 'bad' }, { error: '未启动' }]) {
     const f = fixture();
-    await f.start();
-    await f.receive(task);
-    assert.ok(f.reply.error && f.socket.closed);
-    assert.deepEqual(f.actions, []);
+    assert.ok((await f.start(task)).error && f.port.closed);
+    assert.deepEqual(f.urls, []);
   }
 });
 
-test('pairing pins the document and ignores navigation and contact requests in preview', async () => {
+test('a single authorization creates a background task tab and reuses it across queries', async () => {
+  const f = fixture();
+  await f.ready();
+  assert.equal(f.urls[0], 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101020100&industry=&position=');
+  f.events.removed(12);
+  f.events.updated(12, { status: 'loading' }, {});
+  assert.equal((await f.receive({ action: 'detail' })).data, true);
+  await f.receive({ action: 'search', url: 'https://example.org/' });
+  await f.receive(cards);
+  assert.equal(new URL(f.urls[1]).searchParams.get('query'), '后端');
+  assert.equal(new URL(f.urls[1]).origin, 'https://www.zhipin.com');
+  assert.deepEqual(f.actions, ['cards', 'detail', 'cards']);
+  assert.ok((await f.receive({ action: 'search' })).error);
+  assert.equal(f.urls.length, 2);
+});
+
+test('waits for a committed document, without reloading a slow search', async () => {
+  const f = fixture();
+  await f.start();
+  f.popup('authorize');
+  await f.receive({ action: 'search' });
+  f.tab.status = 'loading';
+  assert.equal((await f.receive(cards)).data, 'loading');
+  f.tab.status = 'complete';
+  f.tab.url = f.urls[0].replace('101020100', '101210100');
+  assert.equal((await f.receive(cards)).data, 'mismatch');
+  f.tab.url = f.urls[0];
+  await f.receive(cards);
+  assert.deepEqual(f.actions, ['cards']);
+  assert.equal(f.urls.length, 1);
+});
+
+test('handles login, verification, URL changes and lookalike hosts before injecting', async () => {
+  for (const [url, reason] of [
+    ['https://www.zhipin.com/web/user/?fromUrl=x', 'login_required'],
+    ['https://www.zhipin.com/web/passport/zp/security.html', 'verification_required'],
+    ['https://www.zhipin.com.evil.invalid/web/geek/jobs'],
+    ['https://www.zhipin.com/web/geek/jobs?query=changed'],
+    ['https://www.zhipin.com/'],
+  ]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 1 });
+    f.tab.url = url;
+    if (reason) f.events.updated(f.tab.id, { status: 'loading' }, f.tab);
+    const result = await f.receive({ action: 'contact' });
+    assert.ok(result.error);
+    if (reason) assert.equal(result.error, reason);
+    assert.deepEqual(f.actions, ['cards']);
+  }
+});
+
+test('rejects contact in collection mode and arbitrary scripts or links', async () => {
   for (const action of ['contact', 'outcome', 'navigate', 'eval']) {
     const f = fixture();
-    await f.start(true);
-    await f.receive(hello);
-    assert.ok(f.reply.connected);
-    await f.receive({ action: 'cards', search: { query: 'changed' } });
-    await f.receive({ action });
+    await f.ready();
+    assert.ok((await f.receive({ action })).error);
     assert.deepEqual(f.actions, ['cards']);
-    assert.ok(f.socket.closed);
   }
 });
 
-test('navigation, tab switch, tab close and manual stop release the session', async () => {
-  for (const stop of [(f) => f.events.updated(12, { status: 'loading' }),
-    (f) => f.events.activated({ tabId: 13, windowId: 22 }),
-    (f) => f.events.removed(12), (f) => f.events.message({ type: 'stop' }, sender, () => {})]) {
+test('stop, tab close, desktop completion and disconnect invalidate the ticket', async () => {
+  for (const stop of [(f) => f.events.removed(91), (f) => f.popup('stop'),
+    (f) => f.receive({ action: 'done' }), (f) => f.events.disconnect()]) {
+    const f = fixture();
+    await f.ready();
+    await stop(f);
+    await f.receive(cards);
+    assert.ok(f.port.closed);
+    assert.ok(f.popup('state').error);
+    assert.deepEqual(f.actions, ['cards']);
+  }
+});
+
+test('a click requires a receipt before another action and enforces the cap and interval', async () => {
+  for (const [contacts, receipt] of [[1, true], [2, true], [2, false]]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts });
+    await f.receive({ action: 'contact' });
+    if (receipt) await f.receive({ action: 'outcome' });
+    assert.ok((await f.receive({ action: 'contact' })).error);
+    assert.equal(f.actions.filter((x) => x === 'contact').length, 1);
+  }
+});
+
+test('retry after expiry only accepts the new preview ticket', async () => {
+  const f = fixture();
+  const first = await f.start();
+  f.events.disconnect();
+  const second = await f.start({ ...hello, contacts: 2 });
+  assert.notEqual(first.ticket, second.ticket);
+  assert.ok(f.popup('authorize', first.ticket).error);
+  assert.equal(f.port.sent.length, 0);
+  assert.ok(f.popup('authorize', second.ticket).connected);
+  assert.equal(f.port.sent.length, 1);
+  assert.equal(f.urls.length, 0);
+});
+
+test('a same-URL reload after binding never receives another job action', async () => {
+  for (const action of ['detail', 'contact', 'search']) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 2 });
+    f.tab.doc = 'reloaded';
+    f.events.updated(f.tab.id, { status: 'loading' }, f.tab);
+    const reply = await f.receive({ action });
+    assert.match(reply.error, /刷新/);
+    assert.deepEqual(f.actions, ['cards']);
+    assert.equal(f.urls.length, 1);
+  }
+});
+
+test('short login and verification redirects between polls stop the first search', async () => {
+  for (const [path, reason] of [['/web/user/', 'login_required'],
+    ['/web/passport/zp/security.html', 'verification_required']]) {
     const f = fixture();
     await f.start();
-    await f.receive(hello);
-    stop(f);
-    await f.receive({ action: 'cards' });
-    assert.ok(f.socket.closed);
+    f.popup('authorize');
+    await f.receive({ action: 'search' });
+    f.events.updated(f.tab.id, { url: 'https://www.zhipin.com' + path }, f.tab);
+    f.events.updated(f.tab.id, { url: f.urls[0] }, f.tab);
+    assert.equal((await f.receive(cards)).error, reason);
     assert.deepEqual(f.actions, []);
+    assert.equal(f.urls.length, 1);
   }
-});
-
-test('contact is only allowed after dual confirmation and has an independent cap', async () => {
-  const f = fixture();
-  await f.start(true);
-  await f.receive({ ...hello, contacts: 1 });
-  await f.receive({ action: 'contact' });
-  await f.receive({ action: 'outcome' });
-  await f.receive({ action: 'contact' });
-  assert.deepEqual(f.actions, ['contact', 'outcome']);
-  assert.ok(f.socket.closed);
 });
