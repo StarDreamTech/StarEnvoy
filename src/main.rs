@@ -2,11 +2,13 @@
 mod browser;
 mod engine;
 mod model;
+mod personal;
 mod store;
 
 use browser::{Browser, TaskTab};
 use engine::{Event, LoginRequired, Run, SearchBlocked};
 use model::*;
+use personal::Personal;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -70,8 +72,8 @@ fn start(
     if active.is_some() {
         return Err("任务正在运行".into());
     }
-    if use_current && options.auto_contact {
-        return Err("读取原标签页仅支持采集".into());
+    if use_current && (options.auto_contact || options.personal_browser) {
+        return Err("读取原标签页仅支持专用浏览器采集".into());
     }
     let mut resume = app.resume.lock().map_err(err)?;
     if use_current && resume.is_none() {
@@ -88,32 +90,49 @@ fn start(
                 stop.store(true, Ordering::SeqCst)
             }
         };
-        emit(Event::Status("正在连接专用浏览器…".into()));
-        let page = match previous {
-            Some(tab) => Browser::reconnect(&store.0, tab),
-            None => Browser::new(&store.0),
-        };
         let mut resume_query = None;
-        let result = page.and_then(|page| {
-            let mut run = Run {
-                page,
-                opt: &options,
-                store: &store,
-                stop: &stop,
-                emit: &emit,
-                stats: Default::default(),
+        let result = if options.personal_browser {
+            emit(Event::Log(
+                "等待常用浏览器扩展连接，配对码 3 分钟内有效".into(),
+            ));
+            Personal::pair(&options, &stop, &emit).and_then(|page| {
+                Run {
+                    page,
+                    opt: &options,
+                    store: &store,
+                    stop: &stop,
+                    emit: &emit,
+                    stats: Default::default(),
+                }
+                .execute()
+            })
+        } else {
+            emit(Event::Status("正在连接专用浏览器…".into()));
+            let page = match previous {
+                Some(tab) => Browser::reconnect(&store.0, tab),
+                None => Browser::new(&store.0),
             };
-            let result = run.execute();
-            if run.stats.scanned == 0
-                && result.as_ref().is_err_and(|e| e.is::<SearchBlocked>())
-                && let Ok(mut slot) = handle.state::<App>().resume.lock()
-            {
-                let tab = run.page.task_tab();
-                resume_query = tab.query();
-                *slot = Some(tab);
-            }
-            result
-        });
+            page.and_then(|page| {
+                let mut run = Run {
+                    page,
+                    opt: &options,
+                    store: &store,
+                    stop: &stop,
+                    emit: &emit,
+                    stats: Default::default(),
+                };
+                let result = run.execute();
+                if run.stats.scanned == 0
+                    && result.as_ref().is_err_and(|e| e.is::<SearchBlocked>())
+                    && let Ok(mut slot) = handle.state::<App>().resume.lock()
+                {
+                    let tab = run.page.task_tab();
+                    resume_query = tab.query();
+                    *slot = Some(tab);
+                }
+                result
+            })
+        };
         let login_required = result.as_ref().is_err_and(|e| e.is::<LoginRequired>());
         let (message, error) = match result {
             Ok(s) => (s, false),
@@ -205,6 +224,18 @@ async fn export(jobs: Vec<Job>) -> Reply<bool> {
 fn show_folder(app: State<App>) -> Reply<()> {
     open::that(&app.store.0).map_err(err)
 }
+
+#[tauri::command]
+fn show_extension() -> Reply<()> {
+    let exe = std::env::current_exe().map_err(err)?;
+    let folder = exe
+        .ancestors()
+        .take(5)
+        .map(|root| root.join("StarEnvoy-Extension"))
+        .find(|p| p.join("manifest.json").is_file())
+        .ok_or("请将 StarEnvoy-Extension 文件夹与应用放在同一目录")?;
+    open::that(folder).map_err(err)
+}
 #[tauri::command]
 fn open_job(link: String) -> Reply<()> {
     let url = job_url(&link).ok_or("无法打开无效岗位链接")?;
@@ -254,7 +285,8 @@ fn main() {
             import_history,
             export,
             open_job,
-            show_folder
+            show_folder,
+            show_extension
         ])
         .run(tauri::generate_context!())
         .expect("无法启动星使");

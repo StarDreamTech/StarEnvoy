@@ -297,29 +297,33 @@ impl Page for Browser {
                 .collect(),
         );
         let opening = request["action"] == "cards" && request["opening"] == true;
-        let mut response = match self.eval(format!("({}\n)({request})", include_str!("page.js"))) {
+        let response = match self.eval(format!("({}\n)({request})", include_str!("page.js"))) {
             Err(e) if e.is::<ContextChanged>() && opening => {
                 json!({"data":"redirect"})
             }
             other => other?,
         };
-        if response["error"] == "login_required" {
-            bail!(LoginRequired)
-        }
-        if response["error"] == "verification_required" {
-            bail!(SearchBlocked(
-                "出现安全验证或访问限制，已停止任务，请在浏览器中检查。".into()
-            ))
-        }
-        if opening && !response["data"].is_array() {
+        if opening && response["error"].is_null() && !response["data"].is_array() {
             self.security.check()?;
         }
-        if let Some(e) = response["error"].as_str() {
-            bail!("{e}")
-        }
-        ensure!(response.get("data").is_some(), "网页未返回结果");
-        Ok(response["data"].take())
+        page_result(response)
     }
+}
+
+pub fn page_result(mut response: Value) -> Result<Value> {
+    if response["error"] == "login_required" {
+        bail!(LoginRequired)
+    }
+    if response["error"] == "verification_required" {
+        bail!(SearchBlocked(
+            "出现安全验证或访问限制，已停止任务，请在浏览器中检查。".into()
+        ))
+    }
+    if let Some(e) = response["error"].as_str() {
+        bail!("{e}")
+    }
+    ensure!(response.get("data").is_some(), "网页未返回结果");
+    Ok(response["data"].take())
 }
 
 #[cfg(test)]

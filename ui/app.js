@@ -10,6 +10,7 @@ let tab = 'filters',
   running = false,
   loginRequired = false,
   failure = null,
+  pairing = false,
   ready = false,
   page = 1;
 let noticeTimer,
@@ -58,7 +59,7 @@ function choices(name, values, selected) {
   }
 }
 function options() {
-  const data = {};
+  const data = { personal_browser: $('personal').checked };
   for (const el of form.querySelectorAll('[name]')) {
     const k = el.name;
     if (k === 'experiences' || k === 'educations') {
@@ -80,6 +81,12 @@ function setState(title, detail, error = false) {
 }
 function sync() {
   const auto = field('auto_contact').checked;
+  const personal = $('personal').checked;
+  $('install').hidden = !personal;
+  $('login').hidden = personal;
+  $('keywordNote').textContent = personal
+    ? '关键词只用于筛选。仅操作你已打开的搜索结果页。'
+    : '每行一个或逗号分隔，也会依次作为搜索词。';
   const required = auto || !!field('requirement_block_keywords').value.trim();
   const unlimited = field('salary_mode').value === '不限';
   field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
@@ -93,15 +100,25 @@ function sync() {
   const collect = loginRequired ? '重新采集' : '开始采集';
   $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : collect;
 }
+function readyState() {
+  setState(
+    '准备就绪',
+    $('personal').checked
+      ? '先在常用浏览器搜好职位，开始任务后配对'
+      : field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
+  );
+}
 function updated(event) {
   if (!ready || running) return;
+  if (event.target === $('personal')) {
+    failure = null;
+    loginRequired = false;
+    field('auto_contact').checked = false;
+    switchTab('filters');
+  }
   sync();
   if (['city', 'query', 'title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
-  if (!loginRequired && !failure)
-    setState(
-      '准备就绪',
-      field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
-    );
+  if (!loginRequired && !failure) readyState();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 400);
 }
@@ -118,7 +135,7 @@ async function save() {
 function setRunning(value) {
   running = value;
   for (const fs of form.querySelectorAll('fieldset')) fs.disabled = value;
-  for (const id of ['login', 'clear', 'import', 'resume']) $(id).disabled = value;
+  for (const id of ['login', 'clear', 'import', 'resume', 'personal']) $(id).disabled = value;
   $('start').classList.toggle('stop', value);
   $('start').disabled = false;
   sync();
@@ -135,6 +152,17 @@ function log(text) {
   if (tab === 'logs' && $('follow').checked) el.scrollTop = el.scrollHeight;
 }
 function eventReceived({ type, data }) {
+  if (type === 'pairing') {
+    pairing = true;
+    $('code').value = data;
+    setState('等待配对', '请在 BOSS 搜索页打开星使扩展，粘贴配对码。');
+    render();
+  }
+  if (pairing && (type === 'finished' || type === 'status')) {
+    pairing = false;
+    $('code').value = '';
+    render();
+  }
   if (type === 'log') log(data);
   if (type === 'status') setState('采集中', data);
   if (type === 'stats') counts.forEach((k) => ($(k).textContent = data[k]));
@@ -158,6 +186,25 @@ function eventReceived({ type, data }) {
     else render();
   }
 }
+$('personal').onchange = updated;
+$('install').onclick = $('pairHelp').onclick = () => $('extensionHelp').showModal();
+$('showExtension').onclick = async () => {
+  try {
+    await invoke('show_extension');
+  } catch (e) {
+    $('extensionHelp').close();
+    notice(String(e));
+  }
+};
+$('copyCode').onclick = async () => {
+  $('code').select();
+  try {
+    await navigator.clipboard.writeText($('code').value);
+    notice('已复制本次配对码');
+  } catch {
+    notice(document.execCommand('copy') ? '已复制本次配对码' : '已选中配对码，请手动复制');
+  }
+};
 async function start(useCurrent = false) {
   clearTimeout(saveTimer);
   const snapshot = options();
@@ -360,14 +407,21 @@ function render() {
   $('empty').hidden = !!rows.length;
   const needsLogin = !hist && loginRequired && !source.length;
   const failed = !hist && !source.length && failure;
+  $('pairing').hidden = hist || !pairing;
   $('resume').hidden = !failed?.resume_query;
   const empty = $('empty');
   empty.querySelector('use').setAttribute('href', needsLogin ? '#loginIcon' : '#case');
   const heading = empty.querySelector('b'),
     hint = empty.querySelector('p');
-  if (needsLogin) {
+  if (!hist && pairing) {
+    heading.textContent = '连接常用浏览器中的 BOSS 职位页';
+    hint.textContent = `在 BOSS 选择「${field('city').value}」，搜索「${field('query').value.trim()}」，打开星使扩展并粘贴配对码。` +
+      (field('auto_contact').checked ? '本次需在扩展中勾选允许沟通。' : '本次只采集，不发起沟通。');
+  } else if (needsLogin) {
     heading.textContent = '请先登录 BOSS 直聘';
-    hint.textContent = '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
+    hint.textContent = $('personal').checked
+      ? '请在常用浏览器中登录，搜索后重新配对。'
+      : '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
   } else if (failed?.resume_query) {
     heading.textContent = failed.message;
     hint.textContent = `请在星使打开的原标签页选择「${field('city').value}」，搜索「${failed.resume_query}」。如有验证，请按页面提示完成。看到岗位列表后再读取，仅采集这个搜索词，不会发起沟通。`;
@@ -476,6 +530,7 @@ async function init() {
   }
   ready = true;
   sync();
+  readyState();
   $('start').disabled = false;
 }
 init();

@@ -10,6 +10,9 @@ function jobPage(req) {
   const ok = (data) => ({ data });
   const www = location.origin === 'https://www.zhipin.com';
   const jobsPage = www && /^\/web\/geek\/jobs\/?$/.test(location.pathname);
+  if (req.personal && (!jobsPage || document.visibilityState !== 'visible')) {
+    return { error: '请保持已连接的 BOSS 职位列表页可见' };
+  }
   const checking = boss && [
     '/web/passport/zp/security.html',
     '/web/common/security-check.html',
@@ -142,7 +145,9 @@ function jobPage(req) {
     if (!card) return ok(false);
     card.scrollIntoView({ block: 'nearest' });
     if (!card.matches('.active,.selected,.job-card-active,[aria-selected=true]')) {
-      (card.querySelector('.job-info') || anchor(card)).click();
+      const target = card.querySelector('.job-info') || anchor(card);
+      if (req.personal && target.closest('a[href]')) return ok(false);
+      target.click();
     }
     return ok(true);
   }

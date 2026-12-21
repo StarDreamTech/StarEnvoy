@@ -666,3 +666,31 @@ fn login_during_receipt_preserves_uncertain_result_and_prevents_replay() {
     assert_eq!((retry.contacted, retry.skipped), (1, 1));
     assert_eq!(jobs[0].link, job("b").link);
 }
+
+#[test]
+fn personal_mode_never_navigates_or_switches_keywords() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        personal_browser: true,
+        auto_contact: false,
+        fetch_detail: false,
+        title_keywords: vec!["Python".into(), "后端".into()],
+        ..options()
+    };
+    let (r, s, actions, _, visits) = simulate(&store, &opt, MockPage::default());
+    assert!(r.is_ok());
+    assert_eq!((visits, s.scanned, s.contacted), (0, 2, 0));
+    assert_eq!(actions, ["cards"]);
+    store.save(&opt).unwrap();
+    assert!(store.load().unwrap().personal_browser);
+
+    let contact = Options {
+        auto_contact: true,
+        max_contacts: 1,
+        ..opt
+    };
+    let (r, s, actions, _, visits) = simulate(&store, &contact, MockPage::default());
+    assert!(r.is_ok());
+    assert_eq!((visits, s.contacted), (0, 1));
+    assert_eq!(actions, ["cards", "select", "detail", "contact", "outcome"]);
+}

@@ -8,6 +8,21 @@
 
 ## 第一次使用
 
+### 连接正在使用的 Chrome 或 Edge
+
+如果你能在日常使用的浏览器里正常搜索，可以直接选择已经打开的职位列表。星使只会操作你本次选中的 BOSS 标签页，无需重启浏览器或导出登录数据。
+
+1. 首次安装时，解压桌面版 ZIP，保留同目录的 `StarEnvoy.app` 和 `StarEnvoy-Extension`。打开星使右上角的 **常用浏览器**，点 **安装扩展 → 打开扩展文件夹**。
+2. 在 Chrome 116 及以上版本的地址栏输入 `chrome://extensions`，Edge 使用 `edge://extensions`。打开 **开发者模式**，点 **加载已解压的扩展程序**，选择整个 `StarEnvoy-Extension` 文件夹。安装后请保留该文件夹。
+3. 在浏览器中登录 BOSS 并搜索职位，等列表显示出来。确保星使的城市和搜索词与网页一致，包括大小写。点星使的 **开始采集**，在 **岗位结果** 复制本次配对码。
+4. 回到这个 BOSS 搜索结果页，点击工具栏拼图图标里的 **星使 · BOSS 标签页助手**，粘贴配对码并点 **连接当前 BOSS 页**。默认仅采集。若要发起沟通，需先在桌面端确认自动沟通，再在扩展里勾选本次允许沟通。
+
+配对码在本机单次使用，3 分钟内有效。请保持职位页可见且处于选中状态。刷新、关闭或切换该窗口中的标签页会断开连接。可随时在星使点 **停止任务** 或在扩展中点 **断开连接**。任务结束后需要重新配对。遇到登录或安全验证时，请先按网站提示完成操作。
+
+常用浏览器模式仅处理当前搜索词，岗位名称关键词只用于筛选。扩展只申请 `activeTab` 和 `scripting`，通过本机回环地址连接星使，不读取 Cookie。需要回到原来的专用浏览器时，关闭 **常用浏览器** 开关。
+
+### 使用星使专用浏览器
+
 1. 安装 Chrome、Chromium 或 Microsoft Edge，在 macOS 上打开 `StarEnvoy.app`。运行打包后的应用无需 Python、Node.js 或 Rust。
 2. 点击 **登录 BOSS**，在星使打开的专用浏览器里手动登录。登录与安全验证都在浏览器里完成。采集时请保留任务标签页，不要切换其中的筛选条件。
 3. 有旧记录时，在 **沟通记录 → 导入旧记录** 选择旧版星使或 BossPilot 的 `data/contact_history.jsonl`。导入按记录时间、岗位和状态去重，保留源文件。
@@ -24,7 +39,7 @@
 
 ## 筛选与记录
 
-- 搜索词和岗位名称关键词会按顺序轮流搜索，忽略大小写去重。岗位名关键词可用换行或逗号分隔，选择「任一」或「全部」。职位要求排除词每行一个，匹配描述、技能与福利。
+- 专用浏览器先搜索主搜索词，再依次搜索岗位名称关键词，忽略大小写去重。岗位名关键词可用换行或逗号分隔，选择「任一」或「全部」。职位要求排除词每行一个，匹配描述、技能与福利。
 - 月薪按 K 计算，支持千、万和整元区间。启用排除上限后，最高薪资达到上限的岗位也会排除。学历和经验允许多选，岗位要求不高于所选档位即可通过。
 - 自动沟通或设置排除词时会读取岗位详情。无法核实描述时会跳过，发起沟通前还会核对岗位链接、招聘人及详情内容。已联系或结果待核实的岗位不会自动重发。去重范围是当前数据目录中的岗位链接，同一招聘人的不同岗位仍是独立岗位。
 - 「新沟通」只统计本次收到成功回执的岗位。点击后未取得明确回执会停止任务，标记为「结果待核实」。意外退出时未完成的操作在下次运行时恢复为待核实，请在 BOSS 内查看实际情况。
@@ -45,9 +60,10 @@ cargo run --locked
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
+node --test tests/extension.cjs
 ```
 
-在 macOS 上运行 `./scripts/package-macos.sh`，生成 `dist/StarEnvoy.app` 和对应架构的 ZIP。脚本使用本机临时签名，未做 Apple 公证。
+在 macOS 上运行 `./scripts/package-macos.sh`，生成 `dist/StarEnvoy.app`、`dist/StarEnvoy-Extension` 和包含两者的 ZIP。脚本使用本机临时签名，未做 Apple 公证。单独生成扩展可运行 `./scripts/package-extension.sh`，它会将共用的 `src/page.js` 和图标放入扩展目录。开发时请加载生成的目录。扩展更新后在浏览器扩展管理页点重新加载。
 
 浏览器交互测试使用 `tests/page.html` 内的模拟卡片和计数器。把 `tests/page.html` 与 `src/page.js` 按相同相对路径放入独立的本地静态服务目录，打开 `/tests/page.html` 查看检查结果。该测试无需账号，不会发起真实沟通。BOSS 页面结构可能更新，相关选择器集中在 `src/page.js`。
 
@@ -55,4 +71,4 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ### 更新图标
 
-窗口左上角直接使用 [SVG 母版](ui/brand.svg)。修改母版后，按 [图标生成脚本](scripts/render-icons.cjs) 开头的两条命令重新导出 `assets/app-icon.png` 和 `assets/logo.png`，再运行 `./scripts/package-macos.sh`。小图版本放大了四芒星，用于 16 和 32 像素的系统图标以及旧版窗口。只有重新导出 PNG 时需要 Node.js。
+窗口左上角直接使用 [SVG 母版](ui/brand.svg)。修改母版后，按 [图标生成脚本](scripts/render-icons.cjs) 开头的两条命令重新导出 `assets/app-icon.png` 和 `assets/logo.png`，再运行 `./scripts/package-macos.sh`。小图版本放大了四芒星，用于 16 和 32 像素的系统图标、浏览器扩展以及旧版窗口。重新导出 PNG 和运行扩展离线测试需要 Node.js。

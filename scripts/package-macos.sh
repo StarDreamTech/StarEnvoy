@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked --release
 target="${CARGO_TARGET_DIR:-target}/release"
-bundle="dist/StarEnvoy.app"
+out="${STARENVOY_DIST_DIR:-dist}"
+bundle="$out/StarEnvoy.app"
 icons="$target/StarEnvoy.iconset"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$icons"
 render_icon_size() {
@@ -36,5 +37,11 @@ PLIST
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
-ditto -c -k --keepParent "$bundle" "dist/StarEnvoy-macOS-$(uname -m).zip"
+./scripts/package-extension.sh "$out/StarEnvoy-Extension"
+archive="StarEnvoy-macOS-$(uname -m).zip"
+(
+  cd "$out"
+  zip -q -r "$archive.tmp.zip" StarEnvoy.app StarEnvoy-Extension -x '*.DS_Store' '*/_metadata/*'
+  mv "$archive.tmp.zip" "$archive"
+)
 echo "$bundle"

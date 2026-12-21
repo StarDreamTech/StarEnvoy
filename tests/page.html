@@ -80,6 +80,17 @@
     check(changed({ ...opening, action: 'contact' }).error && !clicks, 'no click after city changes');
     const match = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100'));
     check(match(opening).data.length === 1, 'matching search');
+    const personal = { ...opening, opening: false, personal: true };
+    check(home(personal).error && !clicks, 'personal tab requires a job list');
+    check(changed(personal).error && !clicks, 'personal tab rejects a different city');
+    const inTab = Function('location', 'document', 'return (' + source + '\n)');
+    const url = new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100');
+    check(inTab(url, { visibilityState: 'hidden' })(personal).error, 'hidden personal tab');
+    const visiblePage = {
+      visibilityState: 'visible', body: document.body,
+      querySelectorAll: (selector) => document.querySelectorAll(selector),
+    };
+    check(inTab(url, visiblePage)(personal).data.length === 1, 'selected personal tab reads jobs');
     const card = document.querySelector('.job-card-wrap');
     card.hidden = true;
     check(match(opening).data === null, 'still loading cards');

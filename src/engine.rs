@@ -54,6 +54,7 @@ pub struct Stats {
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
+    Pairing(String),
     Status(String),
     Log(String),
     Stats(Stats),
@@ -325,6 +326,11 @@ impl<P: Page> Run<'_, P> {
 
     pub fn execute(&mut self) -> Result<String> {
         let mut urls = self.opt.urls()?;
+        let personal = self.opt.personal_browser;
+        if personal {
+            // The user has already selected one search. Title keywords are filters only.
+            urls.truncate(1);
+        }
         // Reconnecting binds this run to the exact failed search, even if it
         // was a later keyword. Never navigate or enable contact in this mode.
         let current = self.page.current_search();
@@ -349,7 +355,12 @@ impl<P: Page> Run<'_, P> {
         for (query, url) in urls {
             self.check()?;
             self.status(format!("等待岗位列表 · {query}"));
-            if current {
+            if personal {
+                self.log(format!(
+                    "已连接常用浏览器 · {} · {query}（仅当前标签页）",
+                    self.opt.city
+                ));
+            } else if current {
                 self.log(format!(
                     "读取原标签页（仅采集） · {} · {query}",
                     self.opt.city
@@ -361,7 +372,7 @@ impl<P: Page> Run<'_, P> {
             let mut stale = 0;
             for round in 1..=self.opt.max_scrolls {
                 self.status(format!("搜索 {query} · 第 {round} 轮"));
-                let cards = self.cards(round == 1, current)?;
+                let cards = self.cards(round == 1, current || personal)?;
                 if cards.is_empty() {
                     self.log(format!("未找到相关岗位 · {query}"));
                     break;

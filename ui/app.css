@@ -181,8 +181,55 @@ nav .current:after {
   font-size: 11px;
   border-radius: 5px;
 }
-#login {
-  padding-inline: 15px;
+.source {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  white-space: nowrap;
+}
+#extensionHelp ol {
+  padding-left: 22px;
+  line-height: 1.7;
+}
+#extensionHelp li {
+  margin: 12px 0;
+}
+#extensionHelp code {
+  color: var(--accent);
+  user-select: text;
+}
+#extensionHelp p {
+  background: #eff8f7;
+  padding: 12px;
+  border-radius: 8px;
+  line-height: 1.65;
+  color: #21665f;
+  font-size: 13px;
+}
+#pairing {
+  margin-top: 16px;
+  text-align: center;
+}
+.pairRow {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+#code {
+  width: 215px;
+  background: #f2f9fa;
+  text-align: center;
+  font: 21px Menlo, monospace;
+  letter-spacing: 2px;
+}
+#pairHelp {
+  display: block;
+  margin: 3px auto;
+  color: var(--accent);
+  border: none;
+}
+.empty:has(#pairing:not([hidden])) {
+  min-height: 272px;
 }
 main {
   display: flex;

@@ -64,6 +64,7 @@ pub struct Options {
     pub max_scrolls: u16,
     pub contact_interval: u16,
     pub max_contacts: u16,
+    pub personal_browser: bool,
     #[serde(skip_serializing)]
     pub auto_contact: bool,
 }
@@ -89,6 +90,7 @@ impl Default for Options {
             max_scrolls: 30,
             contact_interval: 8,
             max_contacts: 10,
+            personal_browser: false,
             auto_contact: false,
         }
     }
@@ -166,7 +168,7 @@ impl Options {
         Ok(())
     }
 
-    fn city_code(&self) -> Option<&str> {
+    pub fn city_code(&self) -> Option<&str> {
         CITIES
             .iter()
             .find(|(name, _)| *name == self.city)
