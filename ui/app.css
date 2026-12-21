@@ -680,9 +680,15 @@ td.alert {
   color: var(--dim);
 }
 .empty p {
-  max-width: 440px;
+  max-width: 480px;
   text-align: center;
   padding-inline: 16px;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+  line-height: 1.6;
+}
+#resume {
+  margin-top: 16px;
 }
 .empty svg {
   width: 36px;

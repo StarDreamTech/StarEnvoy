@@ -9,6 +9,7 @@ let records = [],
 let tab = 'filters',
   running = false,
   loginRequired = false,
+  failure = null,
   ready = false,
   page = 1;
 let noticeTimer,
@@ -92,10 +93,11 @@ function sync() {
   const collect = loginRequired ? '重新采集' : '开始采集';
   $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : collect;
 }
-function updated() {
+function updated(event) {
   if (!ready || running) return;
   sync();
-  if (!loginRequired)
+  if (['city', 'query', 'title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
+  if (!loginRequired && !failure)
     setState(
       '准备就绪',
       field('auto_contact').checked ? '匹配后将发起沟通，启动前需确认' : '仅采集岗位，不会发起沟通',
@@ -116,7 +118,7 @@ async function save() {
 function setRunning(value) {
   running = value;
   for (const fs of form.querySelectorAll('fieldset')) fs.disabled = value;
-  for (const id of ['login', 'clear', 'import']) $(id).disabled = value;
+  for (const id of ['login', 'clear', 'import', 'resume']) $(id).disabled = value;
   $('start').classList.toggle('stop', value);
   $('start').disabled = false;
   sync();
@@ -143,34 +145,34 @@ function eventReceived({ type, data }) {
   if (type === 'finished') {
     channel = null;
     loginRequired = data.login_required;
+    failure = data.error ? data : null;
     field('auto_contact').checked = false;
     setRunning(false);
-    const title = loginRequired
-      ? 'BOSS 未登录'
-      : data.error
-        ? '任务中止'
-        : data.message === '用户已停止'
-          ? '已停止'
-          : '任务结束';
+    let title = data.message === '用户已停止' ? '已停止' : '任务结束';
+    if (data.error) title = '任务中止';
+    if (data.resume_query) title = '搜索页未就绪';
+    if (loginRequired) title = 'BOSS 未登录';
     setState(title, data.message, data.error);
     log(loginRequired ? title + ' · ' + data.message : data.message);
     if (tab === 'history') reload();
     else render();
   }
 }
-async function start() {
+async function start(useCurrent = false) {
   clearTimeout(saveTimer);
   const snapshot = options();
-  loginRequired = false;
+  if (useCurrent) snapshot.auto_contact = false;
   setRunning(true);
   setState('正在启动', '正在检查设置和数据目录…');
   channel = new Channel();
   const queued = [];
   channel.onmessage = (msg) => queued.push(msg);
   try {
-    await invoke('start', { options: snapshot, events: channel });
+    await invoke('start', { options: snapshot, events: channel, useCurrent });
+    loginRequired = false;
+    failure = null;
     jobs.length = 0;
-    $('entries').replaceChildren();
+    if (!useCurrent) $('entries').replaceChildren();
     counts.forEach((k) => ($(k).textContent = '0'));
     switchTab('results');
     channel.onmessage = eventReceived;
@@ -182,6 +184,15 @@ async function start() {
     notice(String(e));
   }
 }
+$('resume').onclick = () => {
+  if (running || !failure?.resume_query) return;
+  if (!form.checkValidity()) {
+    switchTab('filters');
+    form.reportValidity();
+    return;
+  }
+  start(true);
+};
 $('start').onclick = async () => {
   if (running) {
     $('start').disabled = true;
@@ -348,6 +359,8 @@ function render() {
   $('export').disabled = !source.length;
   $('empty').hidden = !!rows.length;
   const needsLogin = !hist && loginRequired && !source.length;
+  const failed = !hist && !source.length && failure;
+  $('resume').hidden = !failed?.resume_query;
   const empty = $('empty');
   empty.querySelector('use').setAttribute('href', needsLogin ? '#loginIcon' : '#case');
   const heading = empty.querySelector('b'),
@@ -355,6 +368,12 @@ function render() {
   if (needsLogin) {
     heading.textContent = '请先登录 BOSS 直聘';
     hint.textContent = '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
+  } else if (failed?.resume_query) {
+    heading.textContent = failed.message;
+    hint.textContent = `请在星使打开的原标签页选择「${field('city').value}」，搜索「${failed.resume_query}」。如有验证，请按页面提示完成。看到岗位列表后再读取，仅采集这个搜索词，不会发起沟通。`;
+  } else if (failed) {
+    heading.textContent = '任务中止';
+    hint.textContent = failed.message;
   } else if (source.length || q || status) {
     heading.textContent = '没有符合条件的记录';
     hint.textContent = '尝试其他关键词或状态。';
@@ -368,7 +387,7 @@ function render() {
   $('prev').disabled = page <= 1;
   $('next').disabled = page >= pages;
   $('page').textContent = page + ' / ' + pages;
-  $('total').textContent = needsLogin ? '登录后可重新采集' : '共 ' + total + ' 条 · 点击一行查看详情';
+  $('total').textContent = failed ? '详情见采集日志' : '共 ' + total + ' 条 · 点击一行查看详情';
 }
 function detail(j) {
   const dlg = $('detail'),
@@ -418,6 +437,7 @@ for (const id of ['prev', 'next'])
   };
 $('clear').onclick = () => {
   jobs.length = 0;
+  failure = null;
   render();
 };
 $('clearLog').onclick = () => $('entries').replaceChildren();

@@ -35,6 +35,21 @@ fn temp() -> (TempDir, Store) {
     let store = Store::init(dir.path().join("data")).unwrap();
     (dir, store)
 }
+
+#[test]
+fn toolbar_icons_do_not_shadow_panel_or_button_ids() {
+    let html = include_str!("../ui/index.html");
+    let ids = regex::Regex::new(r#"\sid="([^"]+)""#).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for captures in ids.captures_iter(html) {
+        let id = captures.get(1).unwrap().as_str();
+        assert!(seen.insert(id), "duplicate UI id: {id}");
+    }
+    for required in ["logs", "entries", "folder", "resume"] {
+        assert!(seen.contains(required));
+    }
+}
+
 #[test]
 fn monthly_salary_units_and_ranges() {
     for (s, a, b) in [
@@ -229,6 +244,9 @@ fn csv_quotes_multiline_fields_and_neutralizes_formulas() {
 
 struct MockPage<'a> {
     jobs: Vec<Job>,
+    current: Option<Url>,
+    initial_states: std::collections::VecDeque<&'static str>,
+    blocked_at: Option<&'static str>,
     outcome: &'static str,
     button: &'static str,
     description: &'static str,
@@ -241,6 +259,9 @@ impl Default for MockPage<'_> {
     fn default() -> Self {
         Self {
             jobs: vec![job("a"), job("b")],
+            current: None,
+            initial_states: Default::default(),
+            blocked_at: None,
             button: "clicked",
             outcome: "new",
             description: "需要 Rust",
@@ -252,6 +273,9 @@ impl Default for MockPage<'_> {
     }
 }
 impl Page for MockPage<'_> {
+    fn current_search(&self) -> Option<&Url> {
+        self.current.as_ref()
+    }
     fn navigate(&mut self, _: &Url) -> Result<()> {
         self.visits += 1;
         if self.login_at == Some("navigate") {
@@ -266,7 +290,14 @@ impl Page for MockPage<'_> {
         if self.login_at == Some(action) {
             bail!(LoginRequired)
         }
+        if self.blocked_at == Some(action) {
+            bail!(SearchBlocked("安全验证".into()))
+        }
         Ok(match action {
+            "cards" if !self.initial_states.is_empty() => {
+                assert_eq!(request["opening"], true);
+                json!(self.initial_states.pop_front())
+            }
             "cards" => json!(self.jobs),
             "select" | "scroll" => json!(true),
             "detail" => {
@@ -322,10 +353,120 @@ fn preview_never_contacts_and_skips_stalled_pages() {
     };
     let (r, s, a, j, visits) = simulate(&store, &o, MockPage::default());
     assert!(r.is_ok());
-    assert_eq!(visits, 2);
+    assert_eq!(visits, 1);
     assert_eq!((s.scanned, s.matched, s.contacted, j.len()), (2, 2, 0, 2));
     assert!(!a.iter().any(|s| s == "select" || s == "contact"));
     assert!(!store.path().exists());
+}
+
+#[test]
+fn initial_redirects_wait_for_cards_without_reopening_search() {
+    let (_dir, store) = temp();
+    let page = MockPage {
+        initial_states: ["loading", "checking", "redirect", "home", "mismatch"].into(),
+        ..Default::default()
+    };
+    let o = Options {
+        auto_contact: false,
+        fetch_detail: false,
+        ..options()
+    };
+    let (r, stats, actions, _, visits) = simulate(&store, &o, page);
+    assert!(r.is_ok());
+    assert_eq!((stats.matched, visits), (2, 1));
+    assert_eq!(actions, ["cards"; 6]);
+}
+
+#[test]
+fn blocked_search_stops_all_keywords_without_clicks_or_reload() {
+    let (_dir, store) = temp();
+    let o = Options {
+        title_keywords: vec!["Python".into(), "后端".into()],
+        ..options()
+    };
+    for (state, samples) in [("home", 3), ("checking", 40), ("unreadable", 40)] {
+        let page = MockPage {
+            initial_states: vec![state; samples].into(),
+            ..Default::default()
+        };
+        let (r, s, a, _, visits) = simulate(&store, &o, page);
+        assert!(r.unwrap_err().is::<SearchBlocked>());
+        assert_eq!((visits, s.scanned, s.contacted), (1, 0, 0));
+        assert_eq!(a, vec!["cards"; samples]);
+    }
+}
+
+#[test]
+fn original_tab_reads_only_the_blocked_keyword_without_navigation() {
+    let (_dir, store) = temp();
+    let o = Options {
+        auto_contact: false,
+        fetch_detail: false,
+        title_keywords: vec!["Python".into(), "后端".into()],
+        ..options()
+    };
+    let current = Some(o.urls().unwrap()[1].1.clone());
+    let page = || MockPage {
+        current: current.clone(),
+        ..Default::default()
+    };
+    let (r, s, actions, _, visits) = simulate(&store, &o, page());
+    assert!(r.is_ok());
+    assert_eq!((s.scanned, s.contacted, visits), (2, 0, 0));
+    assert_eq!(actions, ["cards"]);
+    for changed in [
+        Options {
+            auto_contact: true,
+            ..o.clone()
+        },
+        Options {
+            city: "上海".into(),
+            ..o.clone()
+        },
+        Options {
+            title_keywords: vec![],
+            ..o.clone()
+        },
+    ] {
+        let (r, _, actions, _, visits) = simulate(&store, &changed, page());
+        assert!(r.is_err() && actions.is_empty() && visits == 0);
+    }
+    let (r, _, actions, _, visits) = simulate(
+        &store,
+        &o,
+        MockPage {
+            initial_states: ["mismatch"].into(),
+            ..page()
+        },
+    );
+    assert!(r.unwrap_err().is::<SearchBlocked>());
+    assert_eq!(actions, ["cards"]);
+    assert_eq!(visits, 0);
+}
+
+#[test]
+fn verification_guard_marks_only_already_clicked_jobs_uncertain() {
+    for at in ["cards", "contact", "outcome"] {
+        let (_dir, store) = temp();
+        let (r, s, a, _, visits) = simulate(
+            &store,
+            &options(),
+            MockPage {
+                blocked_at: Some(at),
+                ..Default::default()
+            },
+        );
+        assert!(r.unwrap_err().is::<SearchBlocked>());
+        assert_eq!((visits, s.contacted), (1, 0));
+        let clicked = at == "outcome";
+        assert_eq!(a.iter().any(|v| v == "outcome"), clicked);
+        assert!(!store.recover().unwrap());
+        let records = store.history().unwrap().records;
+        assert_eq!(records.len(), usize::from(clicked));
+        if clicked {
+            assert_eq!(records[0].job.status, UNKNOWN);
+        }
+    }
 }
 #[test]
 fn duplicates_across_queries_and_runs_do_not_consume_send_budget() {

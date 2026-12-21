@@ -4,8 +4,8 @@ mod engine;
 mod model;
 mod store;
 
-use browser::Browser;
-use engine::{Event, LoginRequired, Run};
+use browser::{Browser, TaskTab};
+use engine::{Event, LoginRequired, Run, SearchBlocked};
 use model::*;
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,7 @@ struct App {
     store: Store,
     cache: Arc<Mutex<store::HistoryCache>>,
     worker: Mutex<Option<Arc<AtomicBool>>>,
+    resume: Mutex<Option<TaskTab>>,
 }
 fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -59,6 +60,7 @@ fn start(
     handle: tauri::AppHandle,
     app: State<App>,
     mut options: Options,
+    use_current: bool,
     events: Channel<Event>,
 ) -> Reply<()> {
     options.normalize();
@@ -68,7 +70,15 @@ fn start(
     if active.is_some() {
         return Err("任务正在运行".into());
     }
+    if use_current && options.auto_contact {
+        return Err("读取原标签页仅支持采集".into());
+    }
+    let mut resume = app.resume.lock().map_err(err)?;
+    if use_current && resume.is_none() {
+        return Err("没有可读取的原标签页，请重新开始采集".into());
+    }
     app.store.save(&options).map_err(err)?;
+    let previous = resume.take().filter(|_| use_current);
     let stop = Arc::new(AtomicBool::new(false));
     *active = Some(stop.clone());
     let store = app.store.clone();
@@ -79,16 +89,30 @@ fn start(
             }
         };
         emit(Event::Status("正在连接专用浏览器…".into()));
-        let result = Browser::new(&store.0).and_then(|page| {
-            Run {
+        let page = match previous {
+            Some(tab) => Browser::reconnect(&store.0, tab),
+            None => Browser::new(&store.0),
+        };
+        let mut resume_query = None;
+        let result = page.and_then(|page| {
+            let mut run = Run {
                 page,
                 opt: &options,
                 store: &store,
                 stop: &stop,
                 emit: &emit,
                 stats: Default::default(),
+            };
+            let result = run.execute();
+            if run.stats.scanned == 0
+                && result.as_ref().is_err_and(|e| e.is::<SearchBlocked>())
+                && let Ok(mut slot) = handle.state::<App>().resume.lock()
+            {
+                let tab = run.page.task_tab();
+                resume_query = tab.query();
+                *slot = Some(tab);
             }
-            .execute()
+            result
         });
         let login_required = result.as_ref().is_err_and(|e| e.is::<LoginRequired>());
         let (message, error) = match result {
@@ -104,6 +128,7 @@ fn start(
             message,
             error,
             login_required,
+            resume_query,
         });
     });
     Ok(())
@@ -209,6 +234,7 @@ fn main() {
             app.manage(App {
                 store,
                 worker: Mutex::new(None),
+                resume: Mutex::new(None),
                 cache: Default::default(),
             });
             Ok(())

@@ -23,7 +23,20 @@ impl std::fmt::Display for LoginRequired {
 }
 impl std::error::Error for LoginRequired {}
 
+#[derive(Debug)]
+pub struct SearchBlocked(pub String);
+
+impl std::fmt::Display for SearchBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for SearchBlocked {}
+
 pub trait Page {
+    fn current_search(&self) -> Option<&Url> {
+        None
+    }
     fn navigate(&mut self, url: &Url) -> Result<()>;
     fn action(&mut self, request: Value) -> Result<Value>;
     fn sleep(&self, ms: u64) {
@@ -49,6 +62,7 @@ pub enum Event {
         message: String,
         error: bool,
         login_required: bool,
+        resume_query: Option<String>,
     },
 }
 #[derive(Deserialize)]
@@ -94,15 +108,52 @@ impl<P: Page> Run<'_, P> {
         Ok(value)
     }
 
-    fn cards(&mut self) -> Result<Vec<Job>> {
+    fn cards(&mut self, opening: bool, current: bool) -> Result<Vec<Job>> {
+        let mut home_samples = 0;
+        let mut last = "";
         for _ in 0..40 {
-            let result = self.action(json!({"action":"cards"}))?;
-            if !result.is_null() {
-                return serde_json::from_value(result).context("岗位字段格式发生变化");
+            let result = self.action(json!({"action":"cards","opening":opening}))?;
+            if result.is_array() {
+                let cards: Vec<Job> =
+                    serde_json::from_value(result).context("岗位字段格式发生变化")?;
+                if opening {
+                    self.log(format!("已确认搜索条件，读取到 {} 张岗位卡片", cards.len()));
+                }
+                return Ok(cards);
+            }
+            home_samples = if result == "home" {
+                home_samples + 1
+            } else {
+                0
+            };
+            let state = match result.as_str() {
+                Some("home") if current || home_samples >= 3 => {
+                    bail!(SearchBlocked("BOSS 返回首页，未加载搜索结果。".into()))
+                }
+                Some("mismatch") if current => {
+                    bail!(SearchBlocked("原标签页的城市或搜索词与任务不一致。".into()))
+                }
+                Some("home") => "浏览器停在 BOSS 首页",
+                Some("redirect") => "等待 BOSS 页面跳转完成",
+                Some("checking") => "等待 BOSS 页面检查完成",
+                Some("loading") => "等待浏览器加载搜索页",
+                Some("mismatch") => "等待搜索词和城市与设置一致",
+                Some("unreadable") => "岗位卡片缺少可识别的标题",
+                None if result.is_null() => "搜索条件已匹配，等待岗位卡片",
+                _ => bail!("岗位列表返回格式异常"),
+            };
+            if state != last {
+                self.status(state.into());
+                self.log(state.into());
+                last = state;
             }
             self.wait(500)?;
         }
-        bail!("未读取到岗位卡片，请检查登录、验证或页面布局")
+        let message = format!("加载超时：{last}。请查看浏览器和采集日志。");
+        if opening {
+            bail!(SearchBlocked(message))
+        }
+        bail!(message)
     }
     fn detail(&mut self, job: &mut Job) -> Result<()> {
         if job_url(&job.link).is_none()
@@ -140,7 +191,7 @@ impl<P: Page> Run<'_, P> {
         let reply = self.page.action(json!({"action":"contact","job":job}));
         // After a click we still collect its receipt on cancellation, but never send another one.
         let result = match reply {
-            Err(e) if e.is::<LoginRequired>() => {
+            Err(e) if e.is::<LoginRequired>() || e.is::<SearchBlocked>() => {
                 // The page guard ran before the click, so there is no attempt to deduplicate.
                 self.store.finish_contact(None)?;
                 return Err(e);
@@ -166,7 +217,7 @@ impl<P: Page> Run<'_, P> {
             .finish_contact(r.as_ref())
             .context("保存沟通结果失败，请人工核实")?;
         if let Err(e) = result
-            && e.is::<LoginRequired>()
+            && (e.is::<LoginRequired>() || e.is::<SearchBlocked>())
         {
             return Err(e.context("本次沟通结果待核实。"));
         }
@@ -273,7 +324,16 @@ impl<P: Page> Run<'_, P> {
     }
 
     pub fn execute(&mut self) -> Result<String> {
-        let urls = self.opt.urls()?;
+        let mut urls = self.opt.urls()?;
+        // Reconnecting binds this run to the exact failed search, even if it
+        // was a later keyword. Never navigate or enable contact in this mode.
+        let current = self.page.current_search();
+        if let Some(expected) = current {
+            ensure!(!self.opt.auto_contact, "读取原标签页仅支持采集");
+            urls.retain(|(_, url)| url == expected);
+            ensure!(!urls.is_empty(), "搜索条件已更改，请重新开始采集");
+        }
+        let current = current.is_some();
         if self.store.recover()? {
             self.log("上次中断的沟通已记为待核实，该岗位不会自动重发".into())
         }
@@ -289,13 +349,19 @@ impl<P: Page> Run<'_, P> {
         for (query, url) in urls {
             self.check()?;
             self.status(format!("等待岗位列表 · {query}"));
-            self.log(format!("搜索 {} · {query}", self.opt.city));
-            self.page.navigate(&url)?;
+            if current {
+                self.log(format!(
+                    "读取原标签页（仅采集） · {} · {query}",
+                    self.opt.city
+                ));
+            } else {
+                self.log(format!("搜索 {} · {query}", self.opt.city));
+                self.page.navigate(&url)?;
+            }
             let mut stale = 0;
-            let mut reopened = false;
             for round in 1..=self.opt.max_scrolls {
                 self.status(format!("搜索 {query} · 第 {round} 轮"));
-                let cards = self.cards()?;
+                let cards = self.cards(round == 1, current)?;
                 if cards.is_empty() {
                     self.log(format!("未找到相关岗位 · {query}"));
                     break;
@@ -323,18 +389,11 @@ impl<P: Page> Run<'_, P> {
                 }
                 stale = if before == seen.len() { stale + 1 } else { 0 };
                 if stale >= 3 {
-                    if reopened {
-                        break;
-                    }
-                    self.log(format!("列表连续三轮无新增，重新加载一次 · {query}"));
-                    self.check()?;
-                    self.page.navigate(&url)?;
-                    reopened = true;
-                    stale = 0;
-                } else {
-                    self.action(json!({"action":"scroll"}))?;
-                    self.wait(1500)?;
+                    self.log(format!("列表连续三轮无新增，结束本次搜索 · {query}"));
+                    break;
                 }
+                self.action(json!({"action":"scroll"}))?;
+                self.wait(1500)?;
             }
         }
         Ok(format!(

@@ -1,4 +1,4 @@
-use crate::engine::{LoginRequired, Page};
+use crate::engine::{LoginRequired, Page, SearchBlocked};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -60,20 +60,85 @@ fn active(agent: &ureq::Agent, dir: &Path) -> Option<u16> {
     (info["webSocketDebuggerUrl"].as_str()? == format!("ws://127.0.0.1:{port}{id}")).then_some(port)
 }
 
+#[derive(Debug)]
+struct ContextChanged;
+impl std::fmt::Display for ContextChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("页面正在跳转，当前操作已中断")
+    }
+}
+impl std::error::Error for ContextChanged {}
+
+// Keep only our own task tab in memory. Never enumerate other browser tabs.
+#[derive(Clone)]
+pub struct TaskTab {
+    port: u16,
+    ws: String,
+    search: Option<Url>,
+}
+
+impl TaskTab {
+    pub fn query(&self) -> Option<String> {
+        self.search
+            .as_ref()?
+            .query_pairs()
+            .find(|(k, _)| k == "query")
+            .map(|(_, v)| v.into_owned())
+    }
+}
+
+#[derive(Default)]
+struct SecurityVisits(usize);
+
+impl SecurityVisits {
+    fn observe(&mut self, event: &Value) {
+        if event["method"] != "Page.frameNavigated" {
+            return;
+        }
+        let frame = &event["params"]["frame"];
+        if frame["parentId"].is_null()
+            && let Some(url) = frame["url"].as_str().and_then(|s| Url::parse(s).ok())
+            && url.scheme() == "https"
+            && matches!(url.host_str(), Some("www.zhipin.com" | "zhipin.com"))
+            && url.port().is_none()
+            && matches!(
+                url.path(),
+                "/web/passport/zp/security.html" | "/web/common/security-check.html"
+            )
+        {
+            self.0 += 1;
+        }
+    }
+    fn check(&self) -> Result<()> {
+        if self.0 >= 3 {
+            bail!(SearchBlocked(format!(
+                "已进入 BOSS 安全检查页 {} 次，未加载岗位列表，已停止采集。",
+                self.0
+            )))
+        }
+        Ok(())
+    }
+}
+
 pub struct Browser {
     socket: WebSocket<TcpStream>,
     id: u64,
-    search: Value,
+    tab: TaskTab,
+    security: SecurityVisits,
 }
 
 impl Browser {
+    fn agent() -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(2))
+            .build()
+    }
+
     pub fn new(data: &Path) -> Result<Self> {
         let dir = data.join("browser_user_data");
         fs::create_dir_all(&dir)?;
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(Duration::from_secs(2))
-            .build();
+        let agent = Self::agent();
         let port = if let Some(p) = active(&agent, &dir) {
             p
         } else {
@@ -117,6 +182,29 @@ impl Browser {
         let ws = tab["webSocketDebuggerUrl"]
             .as_str()
             .context("无法创建任务标签页")?;
+        Self::connect(TaskTab {
+            port,
+            ws: ws.to_owned(),
+            search: None,
+        })
+    }
+
+    pub fn task_tab(&self) -> TaskTab {
+        self.tab.clone()
+    }
+
+    pub fn reconnect(data: &Path, tab: TaskTab) -> Result<Self> {
+        ensure!(
+            tab.search.is_some()
+                && active(&Self::agent(), &data.join("browser_user_data")) == Some(tab.port),
+            "原浏览器已关闭或变更，请重新开始采集"
+        );
+        Self::connect(tab).map_err(|_| anyhow::anyhow!("无法连接原标签页，请重新开始采集"))
+    }
+
+    fn connect(tab: TaskTab) -> Result<Self> {
+        let port = tab.port;
+        let ws = tab.ws.as_str();
         ensure!(
             ws.starts_with(&format!("ws://127.0.0.1:{port}/devtools/page/")),
             "浏览器地址不匹配"
@@ -126,11 +214,14 @@ impl Browser {
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(4)))?;
         let (socket, _) = tungstenite::client(ws, stream).context("无法连接任务标签页")?;
-        Ok(Self {
+        let mut browser = Self {
             socket,
             id: 0,
-            search: Value::Null,
-        })
+            tab,
+            security: SecurityVisits::default(),
+        };
+        browser.call("Page.enable", json!({}))?;
+        Ok(browser)
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -146,7 +237,15 @@ impl Browser {
             };
             let mut reply: Value = serde_json::from_str(&text)?;
             if reply["id"] != self.id {
+                self.security.observe(&reply);
                 continue;
+            }
+            if method == "Runtime.evaluate"
+                && let Some(message) = reply["error"]["message"].as_str()
+                && (message.contains("Execution context was destroyed")
+                    || message.contains("Cannot find context"))
+            {
+                bail!(ContextChanged)
             }
             if !reply["error"].is_null() {
                 bail!("浏览器操作失败：{method}")
@@ -176,39 +275,86 @@ impl Browser {
 }
 
 impl Page for Browser {
+    fn current_search(&self) -> Option<&Url> {
+        self.tab.search.as_ref()
+    }
     fn navigate(&mut self, url: &Url) -> Result<()> {
-        self.search = Value::Object(
-            url.query_pairs()
-                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
-                .collect(),
-        );
+        self.security = SecurityVisits::default();
+        self.tab.search = Some(url.clone());
         let r = self.call("Page.navigate", json!({"url":url.as_str()}))?;
         ensure!(
             r["errorText"].is_null(),
             "无法打开 BOSS 搜索页，请检查网络连接"
         );
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(12) {
-            match self.action(json!({"action":"ready"})) {
-                Ok(Value::Bool(true)) => return Ok(()),
-                Err(e) if e.is::<LoginRequired>() => return Err(e),
-                // A redirect can briefly destroy the JavaScript context.
-                _ => {}
-            }
-            thread::sleep(Duration::from_millis(150));
-        }
-        bail!("等待搜索页加载超时，请检查浏览器")
+        // A navigation may commit several documents. Run waits for the requested list.
+        Ok(())
     }
     fn action(&mut self, mut request: Value) -> Result<Value> {
-        request["search"] = self.search.clone();
-        let mut response = self.eval(format!("({}\n)({request})", include_str!("page.js")))?;
+        let url = self.tab.search.as_ref().context("尚未指定搜索条件")?;
+        request["search"] = Value::Object(
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+                .collect(),
+        );
+        let opening = request["action"] == "cards" && request["opening"] == true;
+        let mut response = match self.eval(format!("({}\n)({request})", include_str!("page.js"))) {
+            Err(e) if e.is::<ContextChanged>() && opening => {
+                json!({"data":"redirect"})
+            }
+            other => other?,
+        };
         if response["error"] == "login_required" {
             bail!(LoginRequired)
+        }
+        if response["error"] == "verification_required" {
+            bail!(SearchBlocked(
+                "出现安全验证或访问限制，已停止任务，请在浏览器中检查。".into()
+            ))
+        }
+        if opening && !response["data"].is_array() {
+            self.security.check()?;
         }
         if let Some(e) = response["error"].as_str() {
             bail!("{e}")
         }
         ensure!(response.get("data").is_some(), "网页未返回结果");
         Ok(response["data"].take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn security_visits_count_only_committed_top_level_boss_checks() {
+        let mut visits = SecurityVisits::default();
+        let event =
+            |url: &str| json!({"method":"Page.frameNavigated","params":{"frame":{"url":url}}});
+        let check = event("https://www.zhipin.com/web/passport/zp/security.html?from=test");
+        let mut child = check.clone();
+        child["params"]["frame"]["parentId"] = json!("parent");
+        let mut requested = check.clone();
+        requested["method"] = json!("Page.frameRequestedNavigation");
+        visits.observe(&child);
+        visits.observe(&requested);
+        for url in [
+            "http://www.zhipin.com/web/passport/zp/security.html",
+            "https://www.zhipin.com:8443/web/passport/zp/security.html",
+            "https://www.zhipin.com.invalid/web/passport/zp/security.html",
+            "https://www.zhipin.com/web/geek/jobs?from=/web/passport/zp/security.html",
+        ] {
+            visits.observe(&event(url));
+        }
+        assert_eq!(visits.0, 0);
+        visits.observe(&check);
+        assert!(visits.check().is_ok());
+        visits.observe(&event("https://zhipin.com/web/common/security-check.html"));
+        assert!(visits.check().is_ok());
+        visits.observe(&check);
+        let err = visits.check().unwrap_err();
+        assert!(err.is::<SearchBlocked>());
+        assert!(err.to_string().contains("3 次"));
+        assert!(!err.to_string().contains("from="));
     }
 }

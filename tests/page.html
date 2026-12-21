@@ -64,7 +64,32 @@
     const loginUrl = new URL('https://www.zhipin.com/web/user/?from=passport-zp');
     loginUrl.searchParams.set('fromUrl', 'https://www.zhipin.com/web/geek/jobs?query=Rust');
     const redirected = pageAt(loginUrl);
-    check(redirected({ action: 'ready' }).error === 'login_required', 'redirect while loading');
+    const opening = { action: 'cards', opening: true, search: { query: 'Python', city: '101210100' } };
+    check(redirected(opening).error === 'login_required', 'redirect while loading');
+    const security = pageAt(new URL('https://www.zhipin.com/web/passport/zp/security.html?x=1'));
+    check(security(opening).data === 'checking', 'passport security transition');
+    check(security({ action: 'contact' }).error === 'verification_required' && !clicks, 'no click on security page');
+    check(pageAt(new URL('about:blank'))(opening).data === 'loading', 'pending navigation');
+    const home = pageAt(new URL('https://www.zhipin.com/'));
+    check(home(opening).data === 'home', 'returned home');
+    check(home({ action: 'scroll' }).error, 'do not scroll homepage');
+    check(pageAt(new URL('https://example.org/'))(opening).error, 'foreign page');
+    check(pageAt(new URL('https://www.zhipin.com/web/other'))(opening).data === 'redirect', 'intermediate page');
+    const changed = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101020100'));
+    check(changed(opening).data === 'mismatch', 'different city');
+    check(changed({ ...opening, action: 'contact' }).error && !clicks, 'no click after city changes');
+    const match = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100'));
+    check(match(opening).data.length === 1, 'matching search');
+    const card = document.querySelector('.job-card-wrap');
+    card.hidden = true;
+    check(match(opening).data === null, 'still loading cards');
+    notice.innerText = '没有找到相关职位';
+    check(match(opening).data.length === 0, 'empty result');
+    notice.innerText = '';
+    card.hidden = false;
+    card.querySelector('a').hidden = true;
+    check(match(opening).data === 'unreadable', 'missing job title');
+    card.querySelector('a').hidden = false;
     check(
       redirected({ action: 'cards', search: { query: 'Rust' } }).error === 'login_required',
       'passport redirect',
@@ -124,7 +149,9 @@
     );
     check(redirected({ action: 'outcome' }).error === 'login_required', 'redirect awaiting receipt');
     notice.innerText = '请完成安全验证';
-    check(run({ action: 'contact', job }).error && !clicks, 'verify');
+    check(run({ action: 'contact', job }).error === 'verification_required' && !clicks, 'verify');
+    check(security(opening).error === 'verification_required', 'prompt takes priority over waiting');
+    check(changed(opening).error === 'verification_required', 'prompt takes priority over mismatch');
     notice.innerText = '您已达到沟通上限';
     check(get('contact', job) === 'limit' && !clicks, 'limit');
     notice.innerText = '';

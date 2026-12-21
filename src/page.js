@@ -6,14 +6,19 @@ function jobPage(req) {
   // A passport redirect can arrive before the login form or even document.body.
   // Inspect the top-level path only. The return URL may contain the original search.
   if (boss && /^\/web\/user\/?$/.test(location.pathname)) return login;
-  if (req.action === 'ready') {
-    return { data: document.readyState !== 'loading' && location.href !== 'about:blank' };
-  }
-  if (
-    location.origin !== 'https://www.zhipin.com' ||
-    !/^\/web\/geek\/jobs\/?$/.test(location.pathname)
-  ) {
-    return { error: '已离开 BOSS 搜索页，请检查登录或验证页面' };
+  const opening = req.action === 'cards' && req.opening === true;
+  const ok = (data) => ({ data });
+  const www = location.origin === 'https://www.zhipin.com';
+  const jobsPage = www && /^\/web\/geek\/jobs\/?$/.test(location.pathname);
+  const checking = boss && [
+    '/web/passport/zp/security.html',
+    '/web/common/security-check.html',
+  ].includes(location.pathname);
+  const verification = { error: 'verification_required' };
+  if (opening && location.href === 'about:blank') return ok('loading');
+  if (checking && !opening) return verification;
+  if (!boss || (!jobsPage && !opening)) {
+    return { error: '已离开 BOSS 搜索页，任务已停止，请检查浏览器' };
   }
   const decode = (s) => s.replace(/[\ue031-\ue03a]/g, (c) => c.charCodeAt(0) - 0xe031);
   const text = (node) => decode(node?.innerText?.trim() || '');
@@ -22,7 +27,6 @@ function jobPage(req) {
   const shown = (root, css) => all(root, css).find(visible);
   const read = (root, css) => text(shown(root, css));
   const items = (root, css) => all(root, css).map(text).filter(Boolean);
-  const ok = (data) => ({ data });
   const body = text(document.body);
   if (
     /请完成(?:安全|滑块|人机)验证|请拖动滑块|访问过于频繁|访问频繁|当前访问受限|请进行安全验证/.test(
@@ -30,19 +34,27 @@ function jobPage(req) {
     ) ||
     shown(document, '.geetest_panel, .verify-slider, .captcha-container')
   ) {
-    return { error: '出现安全验证或访问限制，任务已停止，请在浏览器中检查' };
+    return verification;
   }
+  if (checking) return ok('checking');
+  if (opening && document.readyState === 'loading') return ok('loading');
   if (
     /登录\s*\/\s*注册|登录\s*BOSS|立即登录|请先登录|扫码登录/.test(body) ||
     shown(document, '.login-dialog, .login-register-wrapper')
   ) {
     return login;
   }
+  if (!jobsPage) {
+    const form = shown(document, 'form[action="/web/geek/jobs"]');
+    if (www && (/^\/$/.test(location.pathname) || form)) return ok('home');
+    return ok('redirect');
+  }
   const params = new URLSearchParams(location.search);
   if (
     req.search &&
     (params.get('query') !== req.search.query || params.get('city') !== req.search.city)
   ) {
+    if (opening) return ok('mismatch');
     return { error: '浏览器的搜索条件已更改，任务已停止' };
   }
   const dialog = shown(
@@ -87,35 +99,34 @@ function jobPage(req) {
   if (req.action === 'cards') {
     if (!cards.length && /没有找到相关职位|暂无相关职位|未找到相关职位/.test(body)) return ok([]);
     if (!cards.length) return ok(null);
-    return ok(
-      cards
-        .map((card) => {
-          const tags = items(card, '.tag-list li,.job-card-info li,.job-info-tags li');
-          const companyTags = items(card, '.company-tag-list li');
-          const scale = companyTags.find((s) => /\d+人|规模/.test(s)) || '';
-          const stage = companyTags.find((s) => /融资|上市|天使|轮/.test(s)) || '';
-          const industry = companyTags.find((s) => s !== scale && s !== stage) || '';
-          return {
-            title: jobName(card),
-            link: canonical(anchor(card)),
-            salary: read(card, '.job-salary,.salary,[class*="salary"]'),
-            area: read(card, '.job-area,.job-address,.company-location,[class*="area"]'),
-            experience: tags.find((s) => /经验|应届|在校|年以?内|\d+-\d+年|年以上/.test(s)) || '',
-            education:
-              tags.find((s) => /初中|中专|中技|高中|大专|本科|硕士|博士|学历不限/.test(s)) || '',
-            company: read(card, '.company-name,[class*="company-name"],.boss-name'),
-            tags: tags.join(' / '),
-            company_profile: { scale, stage, industry },
-            hr: {
-              name: read(card, '.info-public em,.hr-info .boss-name'),
-              title: read(card, '.info-public,.hr-info'),
-            },
-            detail: { status: '未读取' },
-            status: '未沟通',
-          };
-        })
-        .filter((j) => j.title),
-    );
+    const jobs = cards
+      .map((card) => {
+        const tags = items(card, '.tag-list li,.job-card-info li,.job-info-tags li');
+        const companyTags = items(card, '.company-tag-list li');
+        const scale = companyTags.find((s) => /\d+人|规模/.test(s)) || '';
+        const stage = companyTags.find((s) => /融资|上市|天使|轮/.test(s)) || '';
+        const industry = companyTags.find((s) => s !== scale && s !== stage) || '';
+        return {
+          title: jobName(card),
+          link: canonical(anchor(card)),
+          salary: read(card, '.job-salary,.salary,[class*="salary"]'),
+          area: read(card, '.job-area,.job-address,.company-location,[class*="area"]'),
+          experience: tags.find((s) => /经验|应届|在校|年以?内|\d+-\d+年|年以上/.test(s)) || '',
+          education:
+            tags.find((s) => /初中|中专|中技|高中|大专|本科|硕士|博士|学历不限/.test(s)) || '',
+          company: read(card, '.company-name,[class*="company-name"],.boss-name'),
+          tags: tags.join(' / '),
+          company_profile: { scale, stage, industry },
+          hr: {
+            name: read(card, '.info-public em,.hr-info .boss-name'),
+            title: read(card, '.info-public,.hr-info'),
+          },
+          detail: { status: '未读取' },
+          status: '未沟通',
+        };
+      })
+      .filter((j) => j.title);
+    return ok(jobs.length ? jobs : 'unreadable');
   }
   if (req.action === 'scroll') {
     const box = shown(document, '.job-list-container,.job-list-box,.job-list-wrapper');
