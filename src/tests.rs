@@ -256,6 +256,7 @@ fn csv_quotes_multiline_fields_and_neutralizes_formulas() {
 struct MockPage<'a> {
     jobs: Vec<Job>,
     pages: std::collections::VecDeque<Vec<Job>>,
+    scrolls: std::collections::VecDeque<(i64, i64, i64)>,
     selection_misses: usize,
     current: Option<Url>,
     initial_states: std::collections::VecDeque<&'static str>,
@@ -274,6 +275,7 @@ impl Default for MockPage<'_> {
         Self {
             jobs: vec![job("a"), job("b")],
             pages: Default::default(),
+            scrolls: Default::default(),
             selection_misses: 0,
             current: None,
             initial_states: Default::default(),
@@ -321,7 +323,15 @@ impl Page for MockPage<'_> {
                 self.selection_misses -= 1;
                 json!(false)
             }
-            "select" | "scroll" => json!(true),
+            "select" => json!(true),
+            "scroll" => {
+                let (from, top, bottom) = if request["backtrack"] == true {
+                    (100, 20, 100)
+                } else {
+                    self.scrolls.pop_front().unwrap_or((20, 100, 100))
+                };
+                json!({"from": from, "top": top, "bottom": bottom})
+            }
             "detail" => {
                 if let Some(flag) = self.stop_after_detail {
                     flag.store(true, Ordering::SeqCst)
@@ -856,4 +866,108 @@ fn delayed_list_and_unavailable_first_card_do_not_hide_next_job() {
     assert!(r.is_ok());
     assert_eq!((s.skipped, s.contacted), (1, 1));
     assert_eq!(jobs[0].link, job("b").link);
+}
+
+#[test]
+fn common_queries_rotate_before_title_filters_without_changing_matching() {
+    let opt = Options {
+        query: " Fastapi，Python, python, Python Web".into(),
+        title_keywords: vec!["Python".into(), "全栈".into()],
+        ..options()
+    };
+    let words = opt
+        .urls()
+        .unwrap()
+        .into_iter()
+        .map(|(q, _)| q)
+        .collect::<Vec<_>>();
+    assert_eq!(words, ["Fastapi", "Python", "Python Web", "全栈"]);
+    let mut other = job("other");
+    other.title = "Fastapi".into();
+    assert!(other.reject(&opt).is_some());
+    assert!(
+        Options {
+            query: " ，,".into(),
+            ..opt
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[test]
+fn consecutive_screens_of_unmatched_cards_do_not_hide_late_results() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        max_scrolls: 20,
+        max_contacts: 1,
+        ..options()
+    };
+    let mut reject = job("skip");
+    reject.salary = "5-8K".into();
+    let page = MockPage {
+        pages: vec![vec![reject]; 8].into(),
+        jobs: vec![job("late")],
+        scrolls: (0..8).map(|n| (n * 80, n * 80 + 80, 640)).collect(),
+        ..Default::default()
+    };
+    let (result, stats, actions, jobs, visits) = simulate(&store, &opt, page);
+    assert!(result.is_ok());
+    assert_eq!(
+        (visits, stats.scanned, stats.skipped, stats.contacted),
+        (1, 2, 1, 1)
+    );
+    assert_eq!(jobs[0].link, job("late").link);
+    assert_eq!(actions.iter().filter(|s| *s == "scroll").count(), 8);
+}
+
+#[test]
+fn empty_then_stalled_unmatched_word_yields_to_next_query() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        personal_browser: true,
+        query: "Fastapi,全栈".into(),
+        max_scrolls: 100,
+        max_contacts: 1,
+        ..options()
+    };
+    let mut reject = job("skip");
+    reject.title = "销售".into();
+    let mut pages = vec![vec![], vec![]];
+    pages.extend(vec![vec![reject]; 5]);
+    let page = MockPage {
+        initial_states: vec!["empty_list"; 7].into(),
+        pages: pages.into(),
+        scrolls: vec![(0, 0, 800); 4].into(),
+        jobs: vec![job("next")],
+        ..Default::default()
+    };
+    let (result, stats, actions, jobs, visits) = simulate(&store, &opt, page);
+    assert!(result.is_ok());
+    assert_eq!(
+        (visits, stats.scanned, stats.skipped, stats.contacted),
+        (3, 2, 1, 1)
+    );
+    assert_eq!(jobs[0].link, job("next").link);
+    assert_eq!(actions.iter().filter(|s| *s == "contact").count(), 1);
+}
+
+#[test]
+fn safety_check_while_scrolling_stops_before_next_word() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        query: "Fastapi,全栈".into(),
+        max_scrolls: 20,
+        ..options()
+    };
+    let mut skip = job("skip");
+    skip.salary = "5-8K".into();
+    let page = MockPage {
+        jobs: vec![skip],
+        blocked_at: Some("scroll"),
+        ..Default::default()
+    };
+    let (result, stats, _, _, visits) = simulate(&store, &opt, page);
+    assert!(result.unwrap_err().is::<SearchBlocked>());
+    assert_eq!((visits, stats.contacted), (1, 0));
 }

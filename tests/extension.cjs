@@ -52,7 +52,7 @@ function fixture() {
         query: assert.fail,
         get: async (id) => { assert.equal(id, tab.id); return tab; },
         create: async ({ url, active }) => {
-          assert.equal(active, false);
+          assert.equal(active, true);
           assert.equal(urls.length, 0);
           return navigate(url);
         },
@@ -69,7 +69,7 @@ function fixture() {
           assert.equal(cmd.personal, true);
           assert.equal(cmd.search.query, new URL(tab.url).searchParams.get('query'));
           actions.push(cmd.action);
-          const data = { contact: 'clicked', outcome: 'new', cards: [] }[cmd.action] ?? true;
+          const data = { contact: 'clicked', outcome: 'new', cards: tab.cards ?? [] }[cmd.action] ?? true;
           return [{ documentId: tab.doc, result: { data } }];
         },
       },
@@ -131,7 +131,7 @@ test('mismatched versions, invalid commands and no task are reported before auth
   }
 });
 
-test('a single authorization creates a background task tab and reuses it across queries', async () => {
+test('a single authorization opens a visible task tab and reuses it across queries', async () => {
   const f = fixture();
   await f.ready();
   assert.equal(f.urls[0], 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101020100&industry=&position=');
@@ -365,5 +365,28 @@ test('extension rejects unauthorized extra passes and replay of an earlier query
   for (const task of [{ ...hello, passes: 2 }, { ...hello, contacts: 5, passes: 4 }]) {
     const f = fixture();
     assert.ok((await f.start(task)).error);
+  }
+});
+
+test('a confirmed empty list can advance, but a user navigation still blocks switching', async () => {
+  for (const changed of [false, true]) {
+    const f = fixture();
+    await f.start();
+    f.popup('authorize');
+    await f.receive({ action: 'search' });
+    f.tab.cards = 'empty_list';
+    assert.equal((await f.receive(cards)).data, 'empty_list');
+    assert.equal((await f.receive(cards)).data, 'empty_list');
+    if (changed) f.tab.url = 'https://www.zhipin.com/web/geek/chat';
+    const result = await f.receive({ action: 'search', index: 1 });
+    if (changed) {
+      assert.match(result.error, /离开/);
+      assert.equal(f.urls.length, 1);
+    } else {
+      assert.equal(result.data, true);
+      assert.equal(new URL(f.urls[1]).searchParams.get('query'), '后端');
+      f.tab.cards = [{ title: '后端工程师' }];
+      assert.equal((await f.receive(cards)).data[0].title, '后端工程师');
+    }
   }
 });

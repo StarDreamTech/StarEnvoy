@@ -102,7 +102,7 @@
           <div class="row target">
             <label>工作城市<select name="city"></select></label>
             <label
-              >搜索词<input name="query" type="text" required maxlength="100" placeholder="输入职位名称"
+              >搜索词（逗号分隔）<input name="query" type="text" required maxlength="300" placeholder="Python，Fastapi"
             /></label>
           </div>
           <div>
@@ -127,7 +127,7 @@
               rows="4"
               placeholder="例如 Python，全栈开发"
             ></textarea>
-            <p id="keywordNote">每行一个或逗号分隔，也会依次作为搜索词。</p>
+            <p id="keywordNote">每行一个或用逗号分隔，也会加入搜索队列。</p>
           </div>
           <div>
             <label for="block">职位要求排除词 <small>选填</small></label>
@@ -280,7 +280,7 @@
             <svg><use href="#case" /></svg><b></b>
             <p></p>
             <div id="pairing" hidden>
-              <small>授权等待时间为 3 分钟。仍显示配对码时，请重新加载 2.3 版扩展。</small>
+              <small>授权等待时间为 3 分钟。仍显示配对码时，请重新加载 2.4 版扩展。</small>
               <button id="pairHelp">首次使用？查看安装步骤</button>
             </div>
             <button id="resume" class="primary" hidden>读取原标签页</button>
@@ -308,7 +308,7 @@
         <div class="grow"></div>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.3.0</small>
+        ><small>v2.4.0</small>
       </footer>
     </main>
     <dialog id="extensionHelp">

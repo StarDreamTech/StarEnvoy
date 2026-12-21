@@ -40,7 +40,7 @@ function jobPage(req) {
   if (checking) return ok('checking');
   if (opening && document.readyState === 'loading') return ok('loading');
   if (
-    /登录\s*\/\s*注册|登录\s*BOSS|立即登录|请先登录|扫码登录/.test(body) ||
+    /登录\s*\/\s*注册|登录\s*BOSS|立即登录|请先登录|扫码登录|登录账号[，,]?\s*查看更多好职位/.test(body) ||
     shown(document, '.login-dialog, .login-register-wrapper')
   ) {
     return login;
@@ -189,8 +189,14 @@ function jobPage(req) {
     el.querySelector('a[href*="/job_detail/"]');
   const jobName = (el) => read(el, '.job-name, [class*="job-name"]');
   if (req.action === 'cards') {
-    if (!cards.length && /没有找到相关职位|暂无相关职位|未找到相关职位/.test(body)) return ok([]);
-    if (!cards.length) return ok(null);
+    if (!cards.length) {
+      if (/没有找到相关职位|暂无相关职位|未找到相关职位|没有符合条件的职位|暂无符合条件的职位|没有找到匹配的职位/.test(body)) return ok([]);
+      // A committed jobs page can render its empty list before the first batch.
+      const list = shown(document, '.job-list-container,.rec-job-list,.job-list-box');
+      if (document.readyState === 'complete' && list && !dialogs.length &&
+          !list.querySelector('a[href*="/job_detail/"]') && !text(list)) return ok('empty_list');
+      return ok(null);
+    }
     const jobs = cards
       .map((card) => {
         const tags = items(card, '.tag-list li,.job-card-info li,.job-info-tags li');
@@ -231,9 +237,14 @@ function jobPage(req) {
       box = box.parentElement;
     }
     if (!box || box === document.body) box = document.scrollingElement || document.documentElement;
+    const from = box.scrollTop;
     const bottom = Math.max(0, box.scrollHeight - box.clientHeight);
-    box.scrollTop = req.backtrack ? Math.max(0, bottom - Math.max(240, box.clientHeight * 0.75)) : bottom;
-    return ok(true);
+    const step = Math.max(1, Math.floor(box.clientHeight * 0.8));
+    // A late batch may have extended the list since the last read.
+    const back = req.backtrack && from >= bottom - 1;
+    const top = back ? Math.max(0, from - step) : Math.min(bottom, from + step);
+    if (!req.backtrack || back) box.scrollTo({ top, behavior: 'instant' });
+    return ok({ from: Math.round(from), top: Math.round(box.scrollTop), bottom });
   }
   const j = req.job;
   const compact = (s) => (s || '').replace(/\s/g, '').toLowerCase();

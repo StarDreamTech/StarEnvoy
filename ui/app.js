@@ -79,12 +79,23 @@ function setState(title, detail, error = false) {
   $('state').parentElement.classList.toggle('error', error);
   $('status').textContent = detail;
 }
+function searchPlan() {
+  const words = new Map();
+  for (const value of [field('query').value, field('title_keywords').value]) {
+    for (const part of value.split(/[,，\n]/)) {
+      const word = part.trim();
+      const key = word.toLowerCase();
+      if (word && !words.has(key)) words.set(key, word);
+    }
+  }
+  return [...words.values()];
+}
 function sync() {
   const auto = field('auto_contact').checked;
   const personal = $('personal').checked;
   $('install').hidden = !personal;
   $('login').hidden = personal;
-  $('keywordNote').textContent = '每行一个或逗号分隔，也会依次作为搜索词。';
+  $('keywordNote').textContent = '每行一个或用逗号分隔。共 ' + searchPlan().length + ' 个搜索词，逐屏下滑，搜完自动换词。';
   const required = auto || !!field('requirement_block_keywords').value.trim();
   const unlimited = field('salary_mode').value === '不限';
   field('salary_k').disabled = field('salary_max_enabled').disabled = unlimited;
@@ -247,7 +258,7 @@ $('start').onclick = async () => {
   $('summary').textContent =
     o.city +
     ' · ' +
-    o.query +
+    searchPlan().length + ' 个搜索词（' + searchPlan().join('、') + '）' +
     '，本次最多新沟通 ' +
     o.max_contacts +
     ' 个岗位，每次至少间隔 ' +
@@ -401,7 +412,8 @@ function render() {
   if (!hist && pairing) {
     heading.textContent = '打开 Chrome 的星使扩展，授权本次任务';
     const action = field('auto_contact').checked ? '授权搜索并打招呼' : '授权搜索并采集';
-    hint.textContent = `点击「${action}」，星使会在新标签页自动搜索「${field('city').value} · ${field('query').value.trim()}」。你可以继续浏览原页面。`;
+    const plan = searchPlan();
+    hint.textContent = `点击「${action}」，星使会打开新标签页，从「${field('city').value} · ${plan[0]}」开始，依次搜索 ${plan.length} 个词。你可以切回原页面。`;
   } else if (needsLogin) {
     heading.textContent = '请先登录 BOSS 直聘';
     hint.textContent = $('personal').checked

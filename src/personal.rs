@@ -23,7 +23,7 @@ const ORIGIN: &str = "chrome-extension://hiciejiidpnfmjalfldpbnjblgcccobe/";
 const HOST: &str = "com.stardreamfly.starenvoy";
 const WAIT: Duration = Duration::from_secs(180);
 const MAX_SIZE: usize = 1024 * 1024;
-const IDLE: &str = "请先在星使 2.3 的「常用浏览器」模式开始任务，再打开扩展。";
+const IDLE: &str = "请先在星使 2.4 的「常用浏览器」模式开始任务，再打开扩展。";
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().context("找不到用户目录")

@@ -120,7 +120,12 @@ impl Options {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(!self.query.trim().is_empty(), "请输入搜索词");
+        ensure!(
+            self.query
+                .split([',', '，', '\n'])
+                .any(|s| !s.trim().is_empty()),
+            "请输入搜索词"
+        );
         ensure!(self.city_code().is_some(), "请选择城市");
         ensure!(
             matches!(
@@ -176,7 +181,8 @@ impl Options {
     pub fn urls(&self) -> Result<Vec<(String, Url)>> {
         self.validate()?;
         let queries = unique(
-            std::iter::once(self.query.as_str())
+            self.query
+                .split([',', '，', '\n'])
                 .chain(self.title_keywords.iter().map(String::as_str)),
         );
         let mut out = vec![];

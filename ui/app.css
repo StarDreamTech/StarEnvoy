@@ -772,6 +772,9 @@ dialog p {
   margin: 14px 0;
 }
 #summary {
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
   color: var(--ink);
 }
 #detail {

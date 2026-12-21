@@ -73,6 +73,19 @@ struct Panel {
     button: String,
 }
 
+#[derive(Deserialize)]
+struct ScrollPosition {
+    from: i64,
+    top: i64,
+    bottom: i64,
+}
+
+impl ScrollPosition {
+    fn at_end(&self) -> bool {
+        self.top >= self.bottom - 1
+    }
+}
+
 pub struct Run<'a, P: Page> {
     pub page: P,
     pub opt: &'a Options,
@@ -112,6 +125,7 @@ impl<P: Page> Run<'_, P> {
 
     fn cards(&mut self, opening: bool, current: bool) -> Result<Vec<Job>> {
         let mut home_samples = 0;
+        let mut empty_samples = 0;
         let mut last = "";
         for _ in 0..40 {
             let result = self.action(json!({"action":"cards","opening":opening}))?;
@@ -122,6 +136,15 @@ impl<P: Page> Run<'_, P> {
                     self.log(format!("已确认搜索条件，读取到 {} 张岗位卡片", cards.len()));
                 }
                 return Ok(cards);
+            }
+            empty_samples = if result == "empty_list" {
+                empty_samples + 1
+            } else {
+                0
+            };
+            if empty_samples >= 7 {
+                self.log("搜索页已就绪，岗位列表持续为空".into());
+                return Ok(Vec::new());
             }
             home_samples = if result == "home" {
                 home_samples + 1
@@ -139,6 +162,7 @@ impl<P: Page> Run<'_, P> {
                 Some("redirect") => "等待 BOSS 页面跳转完成",
                 Some("checking") => "等待 BOSS 页面检查完成",
                 Some("loading") => "等待浏览器加载搜索页",
+                Some("empty_list") => "等待空列表加载岗位",
                 Some("mismatch") => "等待搜索词和城市与设置一致",
                 Some("unreadable") => "岗位卡片缺少可识别的标题",
                 Some("no_links") => "岗位卡片缺少可核对的职位链接",
@@ -158,6 +182,11 @@ impl<P: Page> Run<'_, P> {
         }
         bail!(message)
     }
+    fn scroll(&mut self, backtrack: bool) -> Result<ScrollPosition> {
+        let result = self.action(json!({"action":"scroll", "backtrack":backtrack}))?;
+        serde_json::from_value(result).context("未读到岗位列表的滚动位置，请检查星使扩展版本")
+    }
+
     fn detail(&mut self, job: &mut Job) -> Result<()> {
         if job_url(&job.link).is_none() {
             job.detail.status = "缺少可靠的岗位链接".into();
@@ -390,6 +419,14 @@ impl<P: Page> Run<'_, P> {
             );
         }
         let mut seen = HashSet::new();
+        self.log(format!(
+            "本次共 {} 个搜索词 · {}",
+            urls.len(),
+            urls.iter()
+                .map(|(q, _)| q.as_str())
+                .collect::<Vec<_>>()
+                .join(" → ")
+        ));
         let mut budgets = vec![self.opt.max_scrolls; urls.len()];
         let mut passes = 0;
         for pass in 0..self.opt.search_passes() {
@@ -409,27 +446,36 @@ impl<P: Page> Run<'_, P> {
             }
             passes += 1;
             let previous = seen.len();
-            for ((query, url), budget) in urls.iter().zip(&mut budgets) {
+            for (index, ((query, url), budget)) in urls.iter().zip(&mut budgets).enumerate() {
                 if *budget == 0 {
                     continue;
                 }
                 self.check()?;
-                self.status(format!("等待岗位列表 · {query}"));
+                let word = format!("{}/{} · {query}", index + 1, urls.len());
+                self.status(format!("等待岗位列表 · {word}"));
                 if current {
                     self.log(format!(
                         "读取原标签页（仅采集） · {} · {query}",
                         self.opt.city
                     ));
                 } else {
-                    self.log(format!("搜索 {} · {query}", self.opt.city));
+                    let action = if index == 0 {
+                        "搜索"
+                    } else {
+                        "切换搜索词"
+                    };
+                    self.log(format!("{action} · {} · {word}", self.opt.city));
                     self.page.navigate(url)?;
                 }
                 let mut local = HashSet::new();
                 let mut stale = 0;
+                let mut probe = false;
+                let mut furthest = 0;
                 let before = seen.len();
+                let matched_before = self.stats.matched;
                 for round in 1..=*budget {
                     *budget -= 1;
-                    self.status(format!("搜索 {query} · 第 {round} 轮"));
+                    self.status(format!("搜索 {word} · 第 {round} 轮"));
                     let mut cards = self.cards(round == 1, current)?;
                     if round == 1 && cards.is_empty() && self.opt.auto_contact {
                         for delay in [1000, 2000] {
@@ -475,29 +521,51 @@ impl<P: Page> Run<'_, P> {
                         self.log(format!("已用完该词的滚动轮数 · {query}"));
                         break;
                     }
-                    stale = if local.len() == local_before {
-                        stale + 1
-                    } else {
-                        0
-                    };
+                    // Only a previous end-of-list or stalled scroll counts as
+                    // a failed load. Many screens can share the same DOM cards.
+                    let added = local.len() > local_before;
+                    stale = if probe && !added { stale + 1 } else { 0 };
                     if stale >= 4 {
-                        self.log(format!("列表连续四轮没有新增，结束本次搜索 · {query}"));
+                        self.log(format!(
+                            "列表已到底或无法继续下滑，重试后仍无新增 · {query}"
+                        ));
                         break;
                     }
                     if stale > 0 {
-                        self.log(format!(
-                            "列表无新增，重新滚动加载 · {query} · 第 {stale}/3 次"
-                        ));
-                        self.action(json!({"action":"scroll","backtrack":true}))?;
-                        self.wait(400)?;
+                        self.log(format!("列表无新增，重试下滑 · {word} · 第 {stale}/3 次"));
+                        let back = self.scroll(true)?;
+                        if back.top < back.from {
+                            self.wait(400)?;
+                        }
                     }
-                    self.action(json!({"action":"scroll"}))?;
-                    self.wait([1500, 2000, 3000, 4500][stale])?;
+                    let pos = self.scroll(false)?;
+                    let moved = pos.top > pos.from && (added || pos.top > furthest);
+                    furthest = furthest.max(pos.top);
+                    probe = pos.at_end() || !moved;
+                    let state = if pos.at_end() {
+                        "已到底，等待加载"
+                    } else if !moved {
+                        "滚动位置未推进"
+                    } else {
+                        "继续下滑"
+                    };
+                    let progress = format!("{word} · 第 {round} 轮 · {state}");
+                    self.status(progress.clone());
+                    self.log(format!(
+                        "{progress} · {} → {} / {} px",
+                        pos.from, pos.top, pos.bottom
+                    ));
+                    self.wait(if probe {
+                        [1500, 2000, 3000, 4500][stale]
+                    } else {
+                        650
+                    })?;
                 }
                 self.log(format!(
-                    "{query} · 当前列表共 {} 个岗位，本次新增 {} 个",
+                    "{word} · 读取 {} 个岗位，去重后新增 {} 个，匹配 {} 个",
                     local.len(),
-                    seen.len() - before
+                    seen.len() - before,
+                    self.stats.matched - matched_before
                 ));
             }
             if pass > 0 && seen.len() == previous {

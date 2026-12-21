@@ -33,7 +33,7 @@ function startPreview(answer) {
       const error = chrome.runtime.lastError?.message;
       if (session !== s) return;
       end(s, error
-        ? '无法启动本机助手。请在星使 2.3 开始任务，并在扩展管理页重新加载新版扩展。' + error
+        ? '无法启动本机助手。请在星使 2.4 开始任务，并在扩展管理页重新加载新版扩展。' + error
         : '任务已结束或授权已过期，请在星使重新开始。');
     });
     port.onMessage.addListener((msg) => {
@@ -169,7 +169,7 @@ async function search(s, index = s.index) {
   const next = { query, city: s.task.city };
   url.search = new URLSearchParams({ ...next, industry: '', position: '' });
   if (!s.tabId) {
-    const tab = await chrome.tabs.create({ url: url.href, active: false });
+    const tab = await chrome.tabs.create({ url: url.href, active: true });
     if (!tab?.id) throw Error('无法创建星使任务页。');
     s.tabId = tab.id;
   } else {
@@ -212,7 +212,10 @@ async function runPage(s, { action, job, opening, backtrack }) {
     throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
   }
   const result = response.result;
-  if (first && Array.isArray(result.data)) s.documentId = response.documentId;
+  // Pin even an empty list so the next approved search can leave it safely.
+  if (first && (Array.isArray(result.data) || result.data === 'empty_list')) {
+    s.documentId = response.documentId;
+  }
   if (action === 'contact' && result.data === 'clicked') {
     s.pending = true;
     s.sent++;

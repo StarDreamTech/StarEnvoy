@@ -96,6 +96,15 @@
     const card = document.querySelector('.job-card-wrap');
     card.hidden = true;
     check(match(opening).data === null, 'still loading cards');
+    const blank = document.createElement('div');
+    blank.className = 'job-list-container';
+    card.before(blank);
+    check(inTab(url, { ...visiblePage, readyState:'complete' })(personal).data === 'empty_list', 'known empty list');
+    blank.innerText = '加载中';
+    check(match(opening).data === null, 'loading is not empty');
+    blank.remove();
+    notice.innerText = '登录账号，查看更多好职位';
+    check(match(opening).error === 'login_required', 'login gate before empty list');
     notice.innerText = '没有找到相关职位';
     check(match(opening).data.length === 0, 'empty result');
     notice.innerText = '';
@@ -297,9 +306,24 @@
     scroller.append(card, next);
     card.style.height = next.style.height = '350px';
     const end = scroller.scrollHeight - scroller.clientHeight;
-    check(end > 240 && get('scroll') && scroller.scrollTop === end, 'scroll the list, not the detail pane');
-    check(run({action:'scroll',backtrack:true}).data && scroller.scrollTop < end, 'backtrack on a stalled list');
-    check(get('scroll') && scroller.scrollTop === end, 'trigger loading again');
+    const first = get('scroll');
+    check(first.from === 0 && first.top === 80 && first.bottom === end && end > 240, 'one screen of the list');
+    for (let i = 0; i < 20 && scroller.scrollTop < end; i++) {
+      const pos = get('scroll');
+      check(pos.top > pos.from && pos.top <= pos.from + 80, 'keep moving through unchanged cards');
+    }
+    check(scroller.scrollTop === end && get('scroll').top === end, 'the list reached the end');
+    check(run({action:'scroll',backtrack:true}).data.top < end, 'backtrack on a stalled list');
+    check(get('scroll').top === end, 'trigger loading again');
+    next.style.height = '700px';
+    check(run({action:'scroll',backtrack:true}).data.top === end, 'do not jump over a late batch');
+    check(get('scroll').top === end + 80, 'read the newly extended list');
+    scroller.style.cssText = 'overflow-y:visible';
+    next.style.height = '300vh';
+    window.scrollTo(0, 0);
+    const rootStep = get('scroll');
+    check(rootStep.top > 0 && rootStep.top < rootStep.bottom && Math.round(window.scrollY) === rootStep.top,
+      'scroll the document when the list has no own scrollbar');
     output.textContent = checks + ' checks passed';
   } catch (e) {
     output.textContent = 'FAIL: ' + e.message;
