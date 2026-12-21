@@ -30,8 +30,16 @@ function fixture() {
     tab.doc = 'document-' + urls.length;
     return tab;
   }
+  let now = 0;
   const context = vm.createContext({
-    URL, URLSearchParams, crypto: { randomUUID }, setTimeout() {}, clearTimeout() {},
+    Date: { now: () => now },
+    URL, URLSearchParams, crypto: { randomUUID }, clearTimeout() {},
+    setTimeout(fn, ms) {
+      if (ms < 6000) {
+        tab.waits = (tab.waits ?? 0) + 1;
+        queueMicrotask(() => { tab.onWait?.(); fn(); });
+      }
+    },
     importScripts: () => vm.runInContext(file('src/page.js'), context),
     chrome: {
       runtime: {
@@ -91,7 +99,8 @@ function fixture() {
     assert.equal((await receive({ action: 'search' })).data, true);
     assert.equal((await receive(cards)).data.length, 0);
   }
-  return { events, port, tab, actions, urls, start, ready, popup, receive };
+  return { events, port, tab, actions, urls, start, ready, popup, receive,
+    advance(ms) { now += ms; } };
 }
 
 test('native host is limited to this extension and only the BOSS host is requested', () => {
@@ -245,4 +254,90 @@ test('short login and verification redirects between polls stop the first search
     assert.deepEqual(f.actions, []);
     assert.equal(f.urls.length, 1);
   }
+});
+
+test('after a receipt a transient tab state does not end the next selection or repeat the click', async () => {
+  for (const change of [{ status: 'loading' }, { pendingUrl: 'https://www.zhipin.com/' },
+    { url: undefined }, { url: 'https://www.zhipin.com/web/geek/jobs' }]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 10 });
+    await f.receive({ action: 'contact' });
+    await f.receive({ action: 'outcome' });
+    Object.assign(f.tab, change);
+    f.tab.onWait = () => {
+      if (f.tab.waits === 2) Object.assign(f.tab, { status: 'complete', pendingUrl: null, url: f.urls[0] });
+    };
+    assert.equal((await f.receive({ action: 'select' })).data, true);
+    assert.equal(f.tab.waits, 2);
+    assert.deepEqual(f.actions, ['cards', 'contact', 'outcome', 'select']);
+    assert.equal(f.urls.length, 1);
+  }
+});
+
+test('a persistent mismatch explains the cause without executing, navigating or logging URLs', async () => {
+  for (const [change, reason] of [
+    [{ status: 'loading' }, /加载/], [{ url: undefined }, /权限/],
+    [{ url: 'https://www.zhipin.com/web/geek/chat' }, /离开.*搜索页/],
+    [{ url: 'https://www.zhipin.com/web/geek/jobs' }, /缺少/],
+    [{ url: 'https://www.zhipin.com/web/geek/jobs?query=other&city=101020100' }, /搜索词.*更改/],
+    [{ url: 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101210100' }, /城市.*更改/],
+  ]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 10 });
+    Object.assign(f.tab, change);
+    const { error } = await f.receive({ action: 'select' });
+    assert.match(error, reason);
+    assert.match(error, /选择岗位/);
+    assert.doesNotMatch(error, /https|query=|other/);
+    assert.ok((f.tab.waits || 0) <= 20);
+    assert.deepEqual(f.actions, ['cards']);
+    assert.equal(f.urls.length, 1);
+  }
+});
+
+test('waiting cannot cross a stop, a reload or a login or verification redirect', async () => {
+  for (const [change, reason] of [
+    [f => f.popup('stop'), null],
+    [f => f.events.updated(f.tab.id, { status: 'loading' }), /刷新/],
+    [f => f.events.updated(f.tab.id, { url: 'https://www.zhipin.com/web/user/' }), /login_required/],
+    [f => f.events.updated(f.tab.id, { url: 'https://www.zhipin.com/web/common/security-check.html' }), /verification_required/],
+  ]) {
+    const f = fixture();
+    await f.ready({ ...hello, contacts: 10 });
+    f.tab.status = 'loading';
+    f.tab.onWait = () => { f.tab.status = 'complete'; change(f); };
+    const result = await f.receive({ action: 'select' });
+    if (reason) assert.match(result.error, reason);
+    else assert.equal(result, undefined);
+    assert.deepEqual(f.actions, ['cards']);
+  }
+});
+
+test('the fourth job follows three receipts and a brief loading state, without resending', async () => {
+  const f = fixture();
+  await f.ready({ ...hello, contacts: 10 });
+  for (let job = 1; job <= 4; job++) {
+    if (job === 4) {
+      f.tab.status = 'loading';
+      f.tab.onWait = () => { f.tab.status = 'complete'; };
+    }
+    assert.equal((await f.receive({ action: 'select' })).data, true);
+    assert.equal((await f.receive({ action: 'detail' })).data, true);
+    assert.equal((await f.receive({ action: 'contact' })).data, 'clicked');
+    assert.equal((await f.receive({ action: 'outcome' })).data, 'new');
+    f.advance(8000);
+  }
+  assert.equal(f.actions.filter(x => x === 'contact').length, 4);
+  assert.equal(f.actions.filter(x => x === 'outcome').length, 4);
+  assert.equal(f.urls.length, 1);
+});
+
+test('a send is never queued behind an uncertain navigation', async () => {
+  const f = fixture();
+  await f.ready({ ...hello, contacts: 10 });
+  f.tab.status = 'loading';
+  f.tab.onWait = () => { f.tab.status = 'complete'; };
+  assert.match((await f.receive({ action: 'contact' })).error, /沟通前检查/);
+  assert.deepEqual(f.actions, ['cards']);
+  assert.equal(f.tab.waits, undefined);
 });

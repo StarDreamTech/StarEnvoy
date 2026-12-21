@@ -115,13 +115,46 @@ function matches(params, search) {
     params.get('city') === search.city;
 }
 
-async function inspectTask(s) {
-  const tab = await chrome.tabs.get(s.tabId);
-  if (session !== s) throw Error('已断开连接。');
-  if (s.blocked) throw Error(s.blocked);
-  const params = inspect(tab);
-  if (s.reloaded) throw Error('任务页已刷新，已停止操作。请重新开始任务。');
-  return { tab, params };
+function mismatchReason(tab, params, search) {
+  if (!tab.url && tab.status === 'complete' && !tab.pendingUrl) {
+    return '无法读取任务页地址，请检查扩展的 BOSS 网站权限';
+  }
+  if (params === 'loading') return '任务页仍在加载或跳转';
+  if (params === 'home') return '任务页已离开 BOSS 搜索页';
+  if (!params.get('query') || !params.get('city')) return '搜索页地址缺少搜索词或城市';
+  if (params.get('city') !== search.city) return '搜索城市已更改';
+  return '搜索词已更改';
+}
+
+const steps = {
+  search: '切换搜索词', cards: '读取列表', scroll: '滚动列表', select: '选择岗位',
+  detail: '读取详情', contact: '沟通前检查', outcome: '核对沟通回执',
+};
+
+async function inspectTask(s, action) {
+  // Only retry reading tab metadata, never the action itself. The desktop
+  // waits 10s per command. Keep the check under 3s and pin the same document.
+  const deadline = Date.now() + 3000;
+  for (let attempt = 0; ; attempt++) {
+    if (session !== s || s.failed) throw Error('已断开连接。');
+    const tab = await chrome.tabs.get(s.tabId);
+    if (session !== s || s.failed) throw Error('已断开连接。');
+    if (s.blocked) throw Error(s.blocked);
+    const params = inspect(tab);
+    if (s.reloaded) throw Error('任务页已刷新，已停止操作。请重新开始任务。');
+    if (!s.documentId || matches(params, s.search)) return { tab, params };
+
+    // Never defer a send. A different non-empty city or query is a real
+    // change, even if it later switches back. Initial navigation is handled
+    // by the desktop's separate list-loading loop.
+    const transient = params === 'loading' || (params instanceof URLSearchParams &&
+      (!params.get('city') || params.get('city') === s.search.city) &&
+      (!params.get('query') || params.get('query') === s.search.query));
+    if (!transient || action === 'contact' || attempt >= 15 || Date.now() >= deadline) {
+      throw Error(steps[action] + '时' + mismatchReason(tab, params, s.search) + '，已停止操作。');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
 }
 
 async function search(s) {
@@ -135,10 +168,8 @@ async function search(s) {
     if (!tab?.id) throw Error('无法创建星使任务页。');
     s.tabId = tab.id;
   } else {
-    const { params } = await inspectTask(s);
-    if (!s.documentId || !matches(params, s.search)) {
-      throw Error('任务页已更改，已停止切换搜索词。');
-    }
+    if (!s.documentId) throw Error('请先确认岗位列表。');
+    await inspectTask(s, 'search');
     s.documentId = null;
     await chrome.tabs.update(s.tabId, { url: url.href });
   }
@@ -155,17 +186,14 @@ async function runPage(s, { action, job, opening }) {
   }
   const first = !s.documentId && action === 'cards' && opening === true;
   if (!first && !s.documentId) throw Error('请先确认岗位列表。');
-  const { tab, params } = await inspectTask(s);
+  const { tab, params } = await inspectTask(s, action);
   if (first && typeof params === 'string') {
     if (params === 'loading' && !tab.url && tab.status === 'complete' && !tab.pendingUrl) {
       throw Error('无法访问任务页，请允许扩展访问 www.zhipin.com，并检查是否跳转到其他网站。');
     }
     return { data: params };
   }
-  if (!matches(params, s.search)) {
-    if (first) return { data: 'mismatch' };
-    throw Error('任务页或搜索条件已更改，已停止操作。');
-  }
+  if (first && !matches(params, s.search)) return { data: 'mismatch' };
   const target = { tabId: s.tabId };
   if (!first) target.documentIds = [s.documentId];
   const [response] = await chrome.scripting.executeScript({
