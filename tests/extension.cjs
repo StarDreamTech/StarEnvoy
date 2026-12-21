@@ -390,3 +390,74 @@ test('a confirmed empty list can advance, but a user navigation still blocks swi
     }
   }
 });
+
+test('preview distinguishes an old desktop from malformed settings without issuing a ticket', async () => {
+  for (const [fields, reason] of [
+    [{ version: '2.3.0' }, /2\.3\.0.*Chrome/],
+    [{ city: 'invalid' }, /城市/],
+    [{ contacts: 0, passes: 3 }, /搜索轮数/],
+    [{ queries: ['  '] }, /搜索词/],
+  ]) {
+    const f = fixture();
+    const reply = await f.start({ ...hello, ...fields });
+    assert.match(reply.error, reason);
+    if (fields.version) assert.ok(reply.error.includes(manifest.version));
+    assert.equal(reply.ticket, undefined);
+    assert.ok(f.port.closed);
+    assert.equal(f.urls.length, 0);
+  }
+});
+
+async function openPopup(version, state, fileVersion = manifest.version) {
+  const elements = { start: {}, stop: {}, version: {}, message: {}, section: {}, queries: {}, city: {} };
+  const events = [];
+  const runtime = {
+    getManifest: () => ({ version }),
+    getURL: (path) => root + path,
+    async sendMessage({ type }) { events.push(type); return state; },
+    reload() { events.push('reload'); },
+  };
+  vm.runInNewContext(file('extension/popup.js'), {
+    document: { getElementById: (key) => elements[key], querySelector: (key) => elements[key] },
+    chrome: { runtime }, setTimeout() {}, clearTimeout() {},
+    async fetch(url) {
+      events.push(url);
+      if (!fileVersion) throw Error('unavailable');
+      return { json: async () => ({ version: fileVersion }) };
+    },
+  });
+  await tick();
+  return { elements, events };
+}
+
+test('a new popup over an older loaded manifest offers a user-triggered reload only after preview failed', async () => {
+  const { elements, events } = await openPopup('2.3.0', { error: '无法确认任务' });
+  assert.match(elements.version.textContent, /2\.3\.0/);
+  assert.ok(elements.message.textContent.includes(manifest.version));
+  assert.deepEqual(events, ['preview', root + 'manifest.json']);
+  assert.equal(elements.start.textContent, '重新加载扩展');
+  assert.equal(elements.start.disabled, false);
+  elements.start.onclick();
+  assert.deepEqual(events, ['preview', root + 'manifest.json', 'reload']);
+});
+
+test('a valid preview and a running task are never replaced by a reload prompt', async () => {
+  for (const connected of [true, false]) {
+    const preview = { ...hello, connected, ticket: 'test-ticket' };
+    const { elements, events } = await openPopup('2.3.0', preview);
+    assert.deepEqual(events, ['preview']);
+    assert.equal(elements.start.hidden, connected);
+    assert.equal(elements.stop.hidden, !connected);
+    assert.equal(elements.start.textContent, '授权搜索并采集');
+  }
+});
+
+test('a current or unreadable manifest keeps the task error and allows manual preview', async () => {
+  for (const disk of [manifest.version, null]) {
+    const { elements, events } = await openPopup(manifest.version, { error: '请先开始任务' }, disk);
+    assert.equal(elements.message.textContent, '请先开始任务');
+    assert.equal(elements.start.textContent, '重新检查任务');
+    await elements.start.onclick();
+    assert.deepEqual(events.filter(e => e !== root + 'manifest.json'), ['preview', 'preview']);
+  }
+});

@@ -53,15 +53,25 @@ function startPreview(answer) {
 
 function preview(s, msg) {
   if (msg.error) return end(s, msg.error);
-  if (msg.action !== 'hello' || msg.id !== 1 || msg.version !== chrome.runtime.getManifest().version ||
-      !Array.isArray(msg.queries) || !msg.queries.length ||
-      !msg.queries.every((q) => typeof q === 'string' && q.trim()) ||
-      typeof msg.cityName !== 'string' || !/^\d{9}$/.test(msg.city) ||
-      !Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000 ||
-      ![1, 2, 3].includes(msg.passes ?? 1) || (!msg.contacts && (msg.passes ?? 1) !== 1) ||
-      !Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) {
-    return end(s, '无法确认任务，请使用相同版本的星使桌面端与扩展。');
+  if (msg.action !== 'hello' || msg.id !== 1 || typeof msg.version !== 'string' ||
+      !/^\d+(?:\.\d+){1,3}$/.test(msg.version)) {
+    return end(s, '没有收到有效的任务预览，请在星使桌面端重新开始任务。');
   }
+  const version = chrome.runtime.getManifest().version;
+  if (msg.version !== version) {
+    return end(s, '发起任务的桌面端是 ' + msg.version + '，Chrome 正在使用扩展 ' + version +
+      '。请在同版本的桌面端开始任务，或更新扩展并在 Chrome 扩展管理页重新加载。');
+  }
+  let invalid;
+  if (!Array.isArray(msg.queries) || !msg.queries.length ||
+      !msg.queries.every((q) => typeof q === 'string' && q.trim())) invalid = '搜索词';
+  else if (typeof msg.cityName !== 'string' || !msg.cityName.trim() ||
+           typeof msg.city !== 'string' || !/^\d{9}$/.test(msg.city)) invalid = '城市';
+  else if (!Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000) invalid = '沟通上限';
+  else if (![1, 2, 3].includes(msg.passes ?? 1) ||
+           (!msg.contacts && (msg.passes ?? 1) !== 1)) invalid = '搜索轮数';
+  else if (!Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) invalid = '沟通间隔';
+  if (invalid) return end(s, '任务的' + invalid + '无效，请检查桌面端设置后重新开始。');
   clearTimeout(s.timeout);
   s.task = msg;
   s.id = 1;

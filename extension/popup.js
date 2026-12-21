@@ -1,13 +1,31 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
+const version = chrome.runtime.getManifest().version;
+$('version').textContent = 'StarEnvoy · ' + version;
 let timer, ticket;
+
+async function offerReload() {
+  // An unpacked popup can already be reading new files while Chrome still
+  // runs the previously loaded manifest and worker. Only offer a reload
+  // after a failed preview, never interrupt a live task or retry authorization.
+  try {
+    const url = chrome.runtime.getURL('manifest.json');
+    const file = await (await fetch(url, { cache: 'no-store' })).json();
+    if (file.version === version || !/^\d+(?:\.\d+){1,3}$/.test(file.version)) return;
+    $('message').textContent = 'Chrome 正在使用扩展 ' + version + '，本地文件已更新到 ' +
+      file.version + '。重新加载后请再点一次工具栏的星使图标。';
+    $('start').textContent = '重新加载扩展';
+    $('start').onclick = () => chrome.runtime.reload();
+  } catch {
+    // Keep the specific preview error and manual retry if reading the file fails.
+  }
+}
 
 async function send(type) {
   clearTimeout(timer);
   $('start').disabled = true;
   const state = await chrome.runtime.sendMessage({ type, ticket })
     .catch(() => ({ error: '扩展未就绪，请在扩展管理页重新加载星使。' }));
-  $('start').disabled = false;
   ticket = state?.ticket;
   $('stop').hidden = !state?.connected;
   $('start').hidden = !!state?.connected || !!state?.stopped;
@@ -15,8 +33,11 @@ async function send(type) {
   if (!ticket) {
     $('message').textContent = state?.stopped ? '任务已断开。' : state?.error || '请重新打开扩展。';
     $('start').textContent = '重新检查任务';
+    if (type === 'preview' && state?.error) await offerReload();
+    $('start').disabled = false;
     return;
   }
+  $('start').disabled = false;
   $('city').textContent = state.cityName + ' · ' + state.queries.length + ' 个搜索词';
   $('queries').textContent = state.queries.join('、');
   const mode = state.contacts ? '最多沟通 ' + state.contacts + ' 个岗位，间隔至少 ' + state.interval + ' 秒。'
