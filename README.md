@@ -8,13 +8,13 @@
 
 **Windows 10 / 11 x64**　[下载 Windows 安装程序（.exe）](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-Windows-x64-setup.exe)。双击安装，按提示完成后从开始菜单打开星使。若缺少 WebView2，安装程序会联网获取。升级时先退出星使，再运行最新版安装程序。
 
-**macOS · Apple Silicon（M 系列）**　在装有 [Homebrew](https://brew.sh/) 的终端执行
+**macOS · Apple Silicon（M 系列）**　请先核对[星使安装配置](https://github.com/StarDreamTech/homebrew-tap/blob/main/Casks/starenvoy.rb)。在已安装 [Homebrew](https://brew.sh/) 的终端粘贴下面一行，只信任并安装星使。
 
 ```sh
-brew install --cask stardreamtech/tap/starenvoy
+brew trust --cask stardreamtech/tap/starenvoy && brew install --cask stardreamtech/tap/starenvoy
 ```
 
-在「应用程序」中打开 StarEnvoy。若 Homebrew 提示未信任，请先核对 [Cask](https://github.com/StarDreamTech/homebrew-tap/blob/main/Casks/starenvoy.rb)，再执行 `brew trust --cask stardreamtech/tap/starenvoy` 并重试。更新时先退出星使，执行 `brew update && brew upgrade --cask stardreamtech/tap/starenvoy`。也可以[直接下载 Mac 版 ZIP](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-macOS-arm64.zip)，解压后将应用拖到「应用程序」。
+在「应用程序」中打开 StarEnvoy。旧版 Homebrew 若没有 `trust` 命令，可单独执行 `brew install --cask stardreamtech/tap/starenvoy`。更新时先退出星使，执行 `brew update && brew upgrade --cask stardreamtech/tap/starenvoy`。也可以[直接下载 Mac 版 ZIP](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-macOS-arm64.zip)，解压后将应用拖到「应用程序」。
 
 两端都内置 Chrome 扩展，无需安装开发环境。macOS 版采用临时签名，未经 Apple 公证。Windows 安装包未做代码签名。系统可能提示风险或阻止打开，请核对[发行说明与 SHA256SUMS](https://github.com/StarDreamTech/StarEnvoy/releases/latest)。
 
