@@ -1,6 +1,6 @@
 use crate::{
     model::*,
-    requirements::RequirementMatch,
+    requirements::{RequirementMatch, SKIP_KIDS_CODING},
     store::{Record, Store},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -322,6 +322,9 @@ impl<P: Page> Run<'_, P> {
             "{} · {} · {} · {} · {} · {}",
             job.title, job.company, job.salary, job.area, job.experience, job.education
         ));
+        if self.opt.skip_kids_coding_teachers && job.kids_coding_teacher() {
+            return self.skip(job, SKIP_KIDS_CODING, "少儿编程教学岗");
+        }
         let title_matches = job.matches_title(self.opt);
         let check_stack =
             self.opt.allow_python_alternatives && self.opt.keyword_mode == "包含任一关键词";
@@ -347,6 +350,9 @@ impl<P: Page> Run<'_, P> {
         if self.opt.need_detail() {
             self.status(format!("读取详情 · {}", job.title));
             self.detail(&mut job)?;
+            if self.opt.skip_kids_coding_teachers && job.kids_coding_teacher() {
+                return self.skip(job, SKIP_KIDS_CODING, "少儿编程教学岗");
+            }
             if let Some(status) = job.hr.reject(self.opt) {
                 return self.skip(job, status, status);
             }

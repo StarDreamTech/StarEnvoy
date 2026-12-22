@@ -1023,6 +1023,128 @@ fn python_mentions_in_job_fields_override_only_spring_boot() {
 }
 
 #[test]
+fn kids_coding_titles_are_skipped_before_detail_and_do_not_use_the_budget() {
+    let (_dir, store) = temp();
+    let mut jobs: Vec<_> = [
+        "少儿编程老师（Python）",
+        "Scratch/Python编程教师",
+        "青少年机器人教练",
+        "Python讲师/sCrAtCh讲师",
+        "儿童 C++ 编程助教",
+        "少 儿 编 程 授 课 老 师",
+        "小学信息学竞赛教练",
+        "初中Python教师",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, title)| Job {
+        title: title.into(),
+        ..job(&i.to_string())
+    })
+    .collect();
+    let n = jobs.len();
+    jobs.push(job("developer"));
+    let opt = Options {
+        max_contacts: 1,
+        ..options()
+    };
+    let (result, stats, actions, matches, _) = simulate(
+        &store,
+        &opt,
+        MockPage {
+            jobs,
+            ..Default::default()
+        },
+    );
+    result.unwrap();
+    assert_eq!(stats.skipped, n);
+    assert_eq!(stats.contacted, 1);
+    assert_eq!(matches[0].key(), job("developer").key());
+    assert_eq!(actions.iter().filter(|a| *a == "detail").count(), 1);
+    assert_eq!(actions.iter().filter(|a| *a == "contact").count(), 1);
+    let history = store.history().unwrap();
+    assert_eq!(
+        history
+            .records
+            .iter()
+            .filter(|r| r.job.status == crate::requirements::SKIP_KIDS_CODING)
+            .count(),
+        n
+    );
+    assert_eq!(store.contacted().unwrap().0.len(), 1);
+}
+
+#[test]
+fn kids_coding_filter_checks_duties_before_python_override_and_preserves_development() {
+    for (title, description, expected) in [
+        ("Python老师", "给6-12岁孩子上课，使用Python", 0),
+        ("课程顾问", "负责少儿编程课程的授课，熟悉 Python", 0),
+        ("课程专员", "面向小学生教授Python编程", 0),
+        ("Python讲师", "负责成人职业培训和企业内训", 1),
+        ("Python开发工程师", "研发少儿编程教学平台，协助老师备课", 1),
+        (
+            "教育软件平台研发工程师",
+            "为儿童开发 Scratch 授课系统，技术栈 FastAPI",
+            1,
+        ),
+        ("Python全栈开发", "维护少儿编程老师端应用", 1),
+        ("Python课程研发", "负责少儿编程课程设计", 1),
+        ("Python编程讲师", "成人培训，高中及以上学历", 1),
+        ("少儿编程教师端研发", "用 Python 维护教师端", 1),
+        ("Python课程策划", "负责教育机构的少儿编程课程设计", 1),
+    ] {
+        let (_dir, store) = temp();
+        let page = MockPage {
+            jobs: vec![Job {
+                title: title.into(),
+                ..job("case")
+            }],
+            description,
+            ..Default::default()
+        };
+        let (result, stats, actions, _, _) = simulate(&store, &options(), page);
+        result.unwrap();
+        assert_eq!(stats.contacted, expected, "{title}");
+        assert_eq!(
+            actions.iter().filter(|a| *a == "contact").count(),
+            expected,
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn old_preferences_skip_teaching_in_card_only_preview_unless_disabled() {
+    let (_dir, store) = temp();
+    fs::write(
+        store.0.join("settings.json"),
+        r#"{"auto_contact":false,"fetch_detail":false,"max_scrolls":1}"#,
+    )
+    .unwrap();
+    let mut opt = store.load().unwrap();
+    assert!(opt.skip_kids_coding_teachers);
+    for expected in [0, 1] {
+        let page = MockPage {
+            jobs: vec![Job {
+                title: "少儿Python老师".into(),
+                ..job("preview")
+            }],
+            ..Default::default()
+        };
+        let (result, stats, actions, _, _) = simulate(&store, &store.load().unwrap(), page);
+        result.unwrap();
+        assert_eq!(stats.matched, expected);
+        assert!(
+            actions
+                .iter()
+                .all(|a| matches!(a.as_str(), "cards" | "scroll"))
+        );
+        opt.skip_kids_coding_teachers = false;
+        store.save(&opt).unwrap();
+    }
+}
+
+#[test]
 fn generic_title_can_match_by_python_in_verified_detail() {
     for (description, expected) in [
         ("必须精通 Java 和 PYTHON 双栈，要求 SpringBoot", 1),

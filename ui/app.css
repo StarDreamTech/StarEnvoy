@@ -587,6 +587,8 @@ p {
   font-size: 13px;
 }
 .switches {
+  display: grid;
+  gap: 10px;
   padding-bottom: 2px;
 }
 .contact {

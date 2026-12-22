@@ -12,7 +12,62 @@ pub enum RequirementMatch<'a> {
 static PYTHON_STACK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)python|fast[ \t-]*api|django|flask").unwrap());
 
+// A product for children, a school's name or a mention of a teacher is not a teaching role.
+static TEACHER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"老师|教师|讲师|助教|教练|教员|辅导员|导师|授课|培训师|教学岗|编程教学$").unwrap()
+});
+static CHILDREN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)少儿|儿童|幼儿|青少年|小学|中学生|初高中|初中生|高中生|小朋友|孩子|小初高|学龄前|低龄|k[- ]?12|(?:^|[^0-9])(?:[3-9]|1[0-7])\s*[-~至到—]\s*(?:[4-9]|1[0-8])\s*岁").unwrap()
+});
+static CODING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)编程|程序设计|python|c\+\+|信息学|信奥|机器人|编码课程").unwrap()
+});
+static KIDS_COURSE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)scratch|wedo|信奥|信息学奥赛|图形化编程").unwrap());
+static TEACHING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:负责|承担|开展|进行|担任|带班|辅导|指导)[^。；\n]{0,40}(?:授课|教学实施|课堂教学|课程教学|编程教学|上课|代课|带课|讲课)",
+        r"|(?:为|给|面向|针对)[^。；\n]{0,24}(?:授课|教授|讲授|上课)",
+        r"|(?:教授|讲授|教孩子|教小朋友)[^。；\n]{0,16}(?:编程|python|scratch|c\+\+)",
+        r"|(?:编程|python|机器人)课程.{0,6}授课",
+    )).unwrap()
+});
+static SOFTWARE_ROLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"开发|研发|后端|前端|全栈|工程师|产品经理|教师端|老师端|教学平台|教学系统").unwrap()
+});
+
+pub const SKIP_KIDS_CODING: &str = "跳过：少儿编程教学岗";
+
 impl Job {
+    pub fn kids_coding_teacher(&self) -> bool {
+        let title = self.title.replace(char::is_whitespace, "");
+        let teacher = TEACHER.is_match(&title);
+        if SOFTWARE_ROLE.is_match(&title)
+            && !["老师", "讲师", "教师", "教练", "助教"]
+                .iter()
+                .any(|role| title.ends_with(role))
+        {
+            return false;
+        }
+        let course = |text: &str| {
+            KIDS_COURSE.is_match(text)
+                || ((CHILDREN.is_match(text) || title.contains("初中") || title.contains("高中"))
+                    && CODING.is_match(text))
+        };
+        if teacher && course(&title) {
+            return true;
+        }
+        let description = &self.detail.description;
+        if description.is_empty() {
+            return false;
+        }
+        // Require teaching duties for generic titles. A skills tag alone is insufficient.
+        if !teacher && !TEACHING.is_match(description) {
+            return false;
+        }
+        course(&format!("{title}\n{description}"))
+    }
+
     pub fn requirements<'a>(&'a self, opt: &'a Options) -> RequirementMatch<'a> {
         // Never infer skills from the search term, employer or benefits.
         let stack = if opt.allow_python_alternatives {
