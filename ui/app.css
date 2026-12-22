@@ -187,6 +187,19 @@ nav .current:after {
   align-items: center;
   white-space: nowrap;
 }
+#github {
+  width: 37px;
+  padding: 0;
+  color: var(--ink);
+}
+#github svg {
+  width: 21px;
+  height: 21px;
+}
+#github:hover,
+#github:focus-visible {
+  color: var(--accent);
+}
 #extensionHelp ol {
   padding-left: 22px;
   line-height: 1.7;

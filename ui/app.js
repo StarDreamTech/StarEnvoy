@@ -506,6 +506,7 @@ $('clear').onclick = () => {
   render();
 };
 $('clearLog').onclick = () => $('entries').replaceChildren();
+$('github').onclick = () => send('open_github');
 $('folder').onclick = () => send('show_folder');
 $('refresh').onclick = reload;
 $('import').onclick = async () => {

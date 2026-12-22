@@ -224,6 +224,11 @@ async fn export(jobs: Vec<Job>) -> Reply<bool> {
 }
 
 #[tauri::command]
+fn open_github() -> Reply<()> {
+    open::that(env!("CARGO_PKG_REPOSITORY")).map_err(|e| format!("无法打开星使 GitHub 仓库：{e}"))
+}
+
+#[tauri::command]
 fn show_folder(app: State<App>) -> Reply<()> {
     open::that(&app.store.0).map_err(err)
 }
@@ -300,6 +305,7 @@ fn main() {
             import_history,
             export,
             open_job,
+            open_github,
             show_folder,
             show_extension
         ])

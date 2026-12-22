@@ -22,6 +22,8 @@ brew trust --cask stardreamtech/tap/starenvoy && brew install --cask stardreamte
 
 ## 第一次使用
 
+点击星使窗口右上角的 GitHub 图标，系统会用默认浏览器打开[星使仓库](https://github.com/StarDreamTech/StarEnvoy)，可以查看使用说明、下载新版或反馈问题。
+
 ### 连接日常使用的 Google Chrome
 
 在 Chrome 中登录 BOSS 后，可以停留在首页、聊天页、职位详情页或其他页面。从桌面端启动后星使会打开独立任务页并显示首次搜索，之后在同一页逐屏下滑和换词。你可以切回原标签页，星使不会读取或修改原页面。

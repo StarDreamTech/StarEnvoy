@@ -1,6 +1,7 @@
 [package]
 name = "starenvoy"
-version = "2.5.1"
+version = "2.5.2"
+repository = "https://github.com/StarDreamTech/StarEnvoy"
 edition = "2024"
 rust-version = "1.90"
 description = "星使 · BOSS 岗位筛选与沟通助手"
