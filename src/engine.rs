@@ -1,6 +1,6 @@
 use crate::{
     model::*,
-    requirements::{RequirementMatch, SKIP_KIDS_CODING},
+    requirements::RequirementMatch,
     store::{Record, Store},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -322,8 +322,8 @@ impl<P: Page> Run<'_, P> {
             "{} · {} · {} · {} · {} · {}",
             job.title, job.company, job.salary, job.area, job.experience, job.education
         ));
-        if self.opt.skip_kids_coding_teachers && job.kids_coding_teacher() {
-            return self.skip(job, SKIP_KIDS_CODING, "少儿编程教学岗");
+        if let Some(reason) = job.excluded_role(self.opt) {
+            return self.skip(job, reason, reason);
         }
         let title_matches = job.matches_title(self.opt);
         let check_stack =
@@ -350,8 +350,8 @@ impl<P: Page> Run<'_, P> {
         if self.opt.need_detail() {
             self.status(format!("读取详情 · {}", job.title));
             self.detail(&mut job)?;
-            if self.opt.skip_kids_coding_teachers && job.kids_coding_teacher() {
-                return self.skip(job, SKIP_KIDS_CODING, "少儿编程教学岗");
+            if let Some(reason) = job.excluded_role(self.opt) {
+                return self.skip(job, reason, reason);
             }
             if let Some(status) = job.hr.reject(self.opt) {
                 return self.skip(job, status, status);
@@ -458,6 +458,12 @@ impl<P: Page> Run<'_, P> {
                 .map(|(q, _)| q.as_str())
                 .collect::<Vec<_>>()
                 .join(" → ")
+        ));
+        self.log(format!(
+            "筛选条件 · {} · 经验档位 {} · 学历上限 {}",
+            self.opt.salary_summary(),
+            self.opt.experience_limit(),
+            self.opt.education_limit()
         ));
         let mut budgets = vec![self.opt.max_scrolls; urls.len()];
         let mut passes = 0;

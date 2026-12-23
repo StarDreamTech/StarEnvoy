@@ -211,7 +211,7 @@ function jobPage(req) {
           area: read(card, '.job-area,.job-address,.company-location,[class*="area"]'),
           experience: tags.find((s) => /经验|应届|在校|年以?内|\d+-\d+年|年以上/.test(s)) || '',
           education:
-            tags.find((s) => /初中|中专|中技|高中|大专|本科|硕士|博士|学历不限/.test(s)) || '',
+            tags.find((s) => /初中|中专|中技|高中|大专|专科|本科|学士|硕士|博士|研究生|学历不限/.test(s)) || '',
           company: read(card, '.company-name,[class*="company-name"],.boss-name'),
           tags: tags.join(' / '),
           company_profile: { scale, stage, industry },

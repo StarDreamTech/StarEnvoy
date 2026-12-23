@@ -41,7 +41,6 @@ select,
 .check,
 .toggle,
 .segment label,
-.chips label,
 .contact .line {
   cursor: pointer;
 }
@@ -458,8 +457,7 @@ label + textarea,
 label + .row,
 label > .unit,
 label > select,
-label > input[type='text'],
-label + .chips {
+label > input[type='text'] {
   margin-top: 8px;
 }
 .row {
@@ -480,7 +478,6 @@ label + .chips {
   border-radius: 7px;
 }
 .segment input,
-.chips input,
 .toggle input {
   position: absolute;
   opacity: 0;
@@ -525,30 +522,29 @@ p {
   color: var(--dim);
   pointer-events: none;
 }
-.chips {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 7px;
-}
-.chips span {
-  display: block;
+#salaryPreview {
+  margin-top: 10px;
+  padding: 9px 12px;
   font-size: 12px;
-  text-align: center;
-  line-height: 33px;
-  border-radius: 7px;
-  font-weight: 400;
-  color: #435b6e;
-  border: 1px solid var(--border);
-  white-space: nowrap;
+  line-height: 1.75;
+  border-radius: 8px;
+  background: #f3f7fa;
+  color: #415b6e;
+  font-variant-numeric: tabular-nums;
 }
-.chips :checked + span {
-  background: #e6f8f5;
-  color: #007970;
-  border-color: #5bc2b7;
+#salaryPreview b {
+  margin-right: 10px;
   font-weight: 600;
 }
-.chips label:hover span {
-  border-color: #5bc2b7;
+#salaryPreview .pass b {
+  color: var(--accent);
+}
+#salaryPreview .skip b,
+#salaryPreview.invalid {
+  color: #994b26;
+}
+#salaryPreview.invalid {
+  background: #fff4eb;
 }
 .check,
 .toggle {
@@ -837,12 +833,6 @@ dialog p {
   }
   fieldset {
     padding: 15px;
-  }
-  .chips {
-    gap: 4px;
-  }
-  .chips span {
-    font-size: 11px;
   }
   .row {
     gap: 7px;

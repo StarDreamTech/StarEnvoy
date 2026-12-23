@@ -58,6 +58,7 @@ pub struct Options {
     pub educations: Vec<String>,
     pub skip_headhunters: bool,
     pub skip_kids_coding_teachers: bool,
+    pub skip_sales_roles: bool,
     pub hr_activity_mode: String,
     pub requirement_block_keywords: Vec<String>,
     pub allow_python_alternatives: bool,
@@ -85,6 +86,7 @@ impl Default for Options {
             educations: vec!["本科".into()],
             skip_headhunters: true,
             skip_kids_coding_teachers: true,
+            skip_sales_roles: false,
             hr_activity_mode: "仅最近活跃".into(),
             requirement_block_keywords: vec![],
             allow_python_alternatives: true,
@@ -109,7 +111,25 @@ fn unique<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 impl Options {
+    pub fn education_limit(&self) -> &'static str {
+        highest(&self.educations, EDU)
+    }
+
+    pub fn experience_limit(&self) -> &'static str {
+        highest(&self.experiences, EXP)
+    }
+
+    // Older multi-selects could contain both "不限" and a specific level.
+    pub fn normalize_limits(&mut self) {
+        for (selected, labels) in [(&mut self.educations, EDU), (&mut self.experiences, EXP)] {
+            if selected.iter().all(|s| labels.contains(&s.as_str())) {
+                *selected = vec![highest(selected, labels).into()];
+            }
+        }
+    }
+
     pub fn normalize(&mut self) {
+        self.normalize_limits();
         self.query = self.query.trim().to_owned();
         self.title_keywords = unique(
             self.title_keywords
@@ -146,13 +166,6 @@ impl Options {
             "活跃模式无效"
         );
         ensure!(
-            matches!(
-                self.salary_mode.as_str(),
-                "最低薪资不低于" | "薪资范围包含" | "不限"
-            ),
-            "薪资模式无效"
-        );
-        ensure!(
             self.experiences.iter().all(|s| EXP.contains(&s.as_str()))
                 && self.educations.iter().all(|s| EDU.contains(&s.as_str())),
             "经验或学历选项无效"
@@ -165,6 +178,17 @@ impl Options {
             (3..=300).contains(&self.contact_interval) && (1..=1000).contains(&self.max_contacts),
             "沟通间隔限 3–300 秒，单次沟通数限 1–1000"
         );
+        self.validate_salary()
+    }
+
+    fn validate_salary(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.salary_mode.as_str(),
+                "最高月薪不低于" | "最低薪资不低于" | "薪资范围包含" | "不限"
+            ),
+            "薪资模式无效"
+        );
         if self.salary_mode != "不限" {
             ensure!((1..=200).contains(&self.salary_k), "目标月薪限 1–200 K");
             ensure!(
@@ -174,6 +198,86 @@ impl Options {
             );
         }
         Ok(())
+    }
+
+    pub fn salary_summary(&self) -> String {
+        let label = match self.salary_mode.as_str() {
+            "最高月薪不低于" => "最高月薪至少",
+            "最低薪资不低于" => "起薪至少",
+            "薪资范围包含" => "月薪区间必须包含",
+            _ => return "不限月薪".into(),
+        };
+        let mut summary = format!("{label} {}K", self.salary_k);
+        if self.salary_max_enabled {
+            summary.push_str(&format!("，最高月薪须低于 {}K", self.salary_max));
+        }
+        summary
+    }
+
+    fn reject_pay(&self, low: f64, high: f64) -> Option<String> {
+        let target = f64::from(self.salary_k);
+        match self.salary_mode.as_str() {
+            "不限" => None,
+            "最高月薪不低于" if high < target => {
+                Some(format!("最高月薪 {high}K 低于目标 {target}K"))
+            }
+            "最低薪资不低于" if low < target => {
+                Some(format!("起薪 {low}K 低于目标 {target}K"))
+            }
+            "薪资范围包含" if !(low..=high).contains(&target) => Some(format!(
+                "{low}–{high}K 不含目标 {target}K，当前要求区间包含目标"
+            )),
+            _ if self.salary_max_enabled && high >= f64::from(self.salary_max) => Some(format!(
+                "最高月薪 {high}K 达到或超过排除上限 {}K",
+                self.salary_max
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn salary_preview(&self) -> Result<SalaryPreview> {
+        self.validate_salary()?;
+        let mut preview = SalaryPreview {
+            summary: self.salary_summary(),
+            ..Default::default()
+        };
+        if self.salary_mode == "不限" {
+            return Ok(preview);
+        }
+        let t = self.salary_k;
+        let top = if self.salary_max_enabled {
+            self.salary_max - 1
+        } else {
+            t + 10
+        };
+        let mut sample = |low: u16, high: u16| {
+            let examples = if self.reject_pay(low.into(), high.into()).is_none() {
+                &mut preview.pass
+            } else {
+                &mut preview.skip
+            };
+            let label = if low == high {
+                format!("{low}K")
+            } else {
+                format!("{low}–{high}K")
+            };
+            if !examples.contains(&label) {
+                examples.push(label);
+            }
+        };
+        sample(t.saturating_sub(2).max(1), (t + 2).min(top));
+        if top > t {
+            sample((t + 2).min(top), (t + 10).min(top));
+        } else {
+            sample(t, t);
+        }
+        if t > 1 {
+            sample(t.saturating_sub(4).max(1), t - 1);
+        }
+        if self.salary_max_enabled {
+            sample(t, self.salary_max);
+        }
+        Ok(preview)
     }
 
     pub fn city_code(&self) -> Option<&str> {
@@ -210,6 +314,13 @@ impl Options {
     pub fn need_detail(&self) -> bool {
         self.fetch_detail || self.auto_contact || !self.requirement_block_keywords.is_empty()
     }
+}
+
+#[derive(Default, Serialize)]
+pub struct SalaryPreview {
+    pub summary: String,
+    pub pass: Vec<String>,
+    pub skip: Vec<String>,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
@@ -271,7 +382,7 @@ pub fn job_url(link: &str) -> Option<Url> {
 static JOB_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/job_detail/[a-zA-Z0-9_-]+\.html$").unwrap());
 static RANGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d+(?:\.\d+)?)([KW千万]?)[-~～至－—](\d+(?:\.\d+)?)([KW千万]?)").unwrap()
+    Regex::new(r"(\d+(?:\.\d+)?)([KW千万]?)[-~～至－—–](\d+(?:\.\d+)?)([KW千万]?)").unwrap()
 });
 static SINGLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)([KW千万])").unwrap());
@@ -315,26 +426,35 @@ pub fn salary(s: &str) -> Option<(f64, f64)> {
     Some((n, n))
 }
 
+fn highest(choices: &[String], labels: &[&'static str]) -> &'static str {
+    labels
+        .iter()
+        .rev()
+        .copied()
+        .find(|label| choices.iter().any(|s| s == label))
+        .unwrap_or("不限")
+}
+
 fn level(text: &str, labels: &[&str]) -> Option<usize> {
     let alt = match text {
         "在校" | "应届" | "应届生" | "在校生" => "在校/应届",
         "1年内" => "1年以内",
+        "1年以上" | "2年以上" => "1-3年",
+        "3年以上" | "4年以上" => "3-5年",
+        "5年以上" | "6年以上" | "7年以上" | "8年以上" | "9年以上" => "5-10年",
         "初中" => "初中及以下",
         "中专" | "中技" => "中专/中技",
+        s if s.starts_with("专科") => "大专",
+        s if s.starts_with("学士") => "本科",
+        s if s.contains("研究生") && !s.contains("博士") && !s.contains("本科") => "硕士",
         _ => text,
     };
-    labels.iter().position(|s| alt.contains(s))
+    labels.iter().position(|s| *s != "不限" && alt.contains(s))
 }
-fn accepts(text: &str, choices: &[String], labels: &[&str]) -> bool {
-    choices.is_empty()
-        || choices.iter().any(|choice| match choice.as_str() {
-            "不限" => true,
-            "经验不限" => text.contains("经验不限"),
-            _ => {
-                text.contains("不限")
-                    || matches!((level(text,labels),level(choice,labels)),(Some(a),Some(b)) if a<=b)
-            }
-        })
+fn accepts(text: &str, limit: &str, labels: &[&str]) -> bool {
+    limit == "不限"
+        || matches!(text, "不限" | "学历不限" | "经验不限")
+        || matches!((level(text, labels),level(limit, labels)),(Some(a),Some(b)) if a<=b)
 }
 
 static STALE: LazyLock<Regex> =
@@ -413,22 +533,23 @@ impl Job {
             let Some((low, high)) = salary(&self.salary) else {
                 return Some(format!("无法解析月薪 {}", self.salary));
             };
-            let target = opt.salary_k as f64;
-            if opt.salary_mode == "最低薪资不低于" && low < target {
-                return Some(format!("起薪 {low}K 低于 {target}K"));
-            }
-            if opt.salary_mode == "薪资范围包含" && !(low..=high).contains(&target) {
-                return Some(format!("薪资不含 {target}K"));
-            }
-            if opt.salary_max_enabled && high >= opt.salary_max as f64 {
-                return Some(format!("最高薪资 {high}K 达到排除上限"));
+            if let Some(reason) = opt.reject_pay(low, high) {
+                return Some(reason);
             }
         }
-        if !accepts(&self.experience, &opt.experiences, EXP) {
-            return Some(format!("经验不符 {}", self.experience));
+        let experience = opt.experience_limit();
+        if !accepts(&self.experience, experience, EXP) {
+            return Some(format!(
+                "经验要求「{}」不符合所选档位「{experience}」",
+                self.experience
+            ));
         }
-        if !accepts(&self.education, &opt.educations, EDU) {
-            return Some(format!("学历不符 {}", self.education));
+        let limit = opt.education_limit();
+        if !accepts(&self.education, limit, EDU) {
+            return Some(format!(
+                "学历要求「{}」不符合我的学历「{limit}」",
+                self.education
+            ));
         }
         None
     }

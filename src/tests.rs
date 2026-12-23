@@ -94,6 +94,156 @@ fn salary_ceiling_is_exclusive() {
     assert!(j.reject(&o).is_none());
 }
 #[test]
+fn highest_salary_accepts_overlapping_and_higher_offers() {
+    let mut opt = Options {
+        salary_mode: "最高月薪不低于".into(),
+        salary_k: 10,
+        salary_max_enabled: true,
+        salary_max: 23,
+        ..options()
+    };
+    let preview = opt.salary_preview().unwrap();
+    assert_eq!(preview.pass, ["8–12K", "12–20K"]);
+    assert_eq!(preview.skip, ["6–9K", "10–23K"]);
+    let mut j = job("salary");
+    for (salary, accepted) in [
+        ("6-9K", false),
+        ("8-10K", true),
+        ("10K", true),
+        ("8-12K", true),
+        ("12-20K·13薪", true),
+        ("1.5-2.2万", true),
+        ("15-23K", false),
+        ("25-30K", false),
+        ("面议", false),
+        ("200-300元/天", false),
+    ] {
+        j.salary = salary.into();
+        assert_eq!(j.reject(&opt).is_none(), accepted, "{salary}");
+    }
+    opt.salary_max = 10;
+    assert!(opt.validate().is_err());
+    assert!(opt.salary_preview().is_err());
+    opt.salary_max_enabled = false;
+    j.salary = "20-30K".into();
+    assert!(j.reject(&opt).is_none());
+    opt.salary_mode = "薪资范围包含".into();
+    assert!(j.reject(&opt).is_some());
+    opt.salary_mode = "不限".into();
+    j.salary = "面议".into();
+    assert!(j.reject(&opt).is_none());
+    assert!(opt.salary_preview().unwrap().skip.is_empty());
+}
+
+#[test]
+fn salary_preview_examples_match_real_cards_at_the_boundaries() {
+    for mode in ["最高月薪不低于", "最低薪资不低于", "薪资范围包含"] {
+        for (target, max) in [(1, 2), (10, 11), (10, 23), (199, 200), (200, 0)] {
+            let opt = Options {
+                salary_mode: mode.into(),
+                salary_k: target,
+                salary_max: max,
+                salary_max_enabled: max != 0,
+                ..options()
+            };
+            let examples = opt.salary_preview().unwrap();
+            assert!(!examples.pass.is_empty());
+            for (group, pass) in [(examples.pass, true), (examples.skip, false)] {
+                for label in group {
+                    let j = Job {
+                        salary: label,
+                        ..job("preview")
+                    };
+                    assert_eq!(
+                        j.reject(&opt).is_none(),
+                        pass,
+                        "{mode} {target} {}",
+                        j.salary
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_multi_selects_use_highest_specific_level() {
+    let (_dir, store) = temp();
+    fs::write(store.0.join("settings.json"),r#"{"salary_mode":"薪资范围包含","educations":["不限","大专","本科","高中"],"experiences":["3-5年","1-3年"]}"#).unwrap();
+    let mut opt = store.load().unwrap();
+    assert_eq!(opt.salary_mode, "薪资范围包含");
+    assert_eq!(opt.educations, ["本科"]);
+    assert_eq!(opt.experiences, ["3-5年"]);
+    let mut j = job("degree");
+    for degree in [
+        "学历不限",
+        "初中及以下",
+        "中专",
+        "高中",
+        "大专",
+        "专科",
+        "本科",
+        "本科及以上",
+        "学士学位",
+    ] {
+        j.education = degree.into();
+        assert!(j.reject(&opt).is_none(), "{degree}");
+    }
+    for degree in ["硕士", "研究生", "硕士及以上", "博士", "博士研究生", ""] {
+        j.education = degree.into();
+        assert!(j.reject(&opt).is_some(), "{degree}");
+    }
+    opt.educations = vec!["不限".into()];
+    j.education = "博士".into();
+    for (exp, pass) in [
+        ("经验不限", true),
+        ("1-3年", true),
+        ("3年以上", true),
+        ("3-5年", true),
+        ("5-10年", false),
+        ("10年以上", false),
+    ] {
+        j.experience = exp.into();
+        assert_eq!(j.reject(&opt).is_none(), pass, "{exp}");
+    }
+    store.save(&opt).unwrap();
+    assert_eq!(store.load().unwrap().education_limit(), "不限");
+}
+
+#[test]
+fn sales_roles_checked_before_python_but_sales_software_is_allowed() {
+    for (title, description, expected) in [
+        ("GEO销售经理", "使用 Python", 0),
+        ("销售工程师", "负责 Python 系统推广", 0),
+        ("业务顾问", "完成个人销售指标，熟悉 Python", 0),
+        ("Python全栈工程师", "支撑客户从销售、供应链、生产到研发", 1),
+        ("Python电销系统开发", "维护销售平台", 1),
+        ("销售数据分析师", "用 Python 分析销售数据", 1),
+    ] {
+        let (_dir, store) = temp();
+        let page = MockPage {
+            jobs: vec![Job {
+                title: title.into(),
+                ..job("role")
+            }],
+            description,
+            ..Default::default()
+        };
+        let opt = Options {
+            skip_sales_roles: true,
+            ..options()
+        };
+        let (result, stats, actions, _, _) = simulate(&store, &opt, page);
+        result.unwrap();
+        assert_eq!(stats.contacted, expected, "{title}");
+        assert_eq!(actions.iter().filter(|a| *a == "contact").count(), expected);
+    }
+    let mut j = job("opt-out");
+    j.title = "销售顾问".into();
+    assert!(j.excluded_role(&options()).is_none());
+}
+
+#[test]
 fn keywords_queries_and_url_encoding() {
     let mut o = Options {
         query: " C++ ".into(),

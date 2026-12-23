@@ -112,7 +112,7 @@
           <div class="row target">
             <label>工作城市<select name="city"></select></label>
             <label
-              >搜索词（逗号分隔）<input name="query" type="text" required maxlength="300" placeholder="Python，Fastapi"
+              >搜索词 <small>只用于搜索</small><input name="query" type="text" required maxlength="300" placeholder="Python，FastAPI"
             /></label>
           </div>
           <div>
@@ -134,10 +134,10 @@
             <textarea
               id="keywords"
               name="title_keywords"
-              rows="4"
+              rows="3"
               placeholder="例如 Python，全栈开发"
             ></textarea>
-            <p id="keywordNote">每行一个或用逗号分隔，也会加入搜索队列。</p>
+            <p id="keywordNote"></p>
           </div>
           <div>
             <label for="block">职位要求排除词 <small>选填</small></label>
@@ -147,7 +147,7 @@
               rows="3"
               placeholder="每行一个，例如&#10;外包&#10;夜班"
             ></textarea>
-            <p>每行一个。检查职位描述、技能和福利。</p>
+            <p id="blockNote">每行一个。检查职位描述、技能和福利。</p>
             <label class="check">
               <input type="checkbox" name="allow_python_alternatives" />提到 Python 技术栈就匹配
             </label>
@@ -161,10 +161,11 @@
           <div>
             <label for="salary">月薪条件</label>
             <div class="row salary">
-              <select id="salary" name="salary_mode">
-                <option>最低薪资不低于</option>
-                <option>薪资范围包含</option>
-                <option>不限</option>
+              <select id="salary" name="salary_mode" aria-describedby="salaryPreview">
+                <option value="最高月薪不低于">最高月薪 ≥</option>
+                <option value="最低薪资不低于">起薪 ≥</option>
+                <option value="薪资范围包含">区间必须包含</option>
+                <option value="不限">不限月薪</option>
               </select>
               <div class="unit">
                 <input
@@ -179,7 +180,7 @@
             </div>
             <div class="row salary ceiling">
               <label class="check"
-                ><input type="checkbox" name="salary_max_enabled" />排除最高薪资 ≥</label
+                ><input type="checkbox" name="salary_max_enabled" />排除最高月薪 ≥</label
               >
               <div class="unit">
                 <input
@@ -192,28 +193,31 @@
                 /><span>K/月</span>
               </div>
             </div>
+            <div id="salaryPreview" aria-live="polite" aria-atomic="true"></div>
           </div>
           <div>
-            <label>工作经验 <small>可多选</small></label>
-            <div class="chips" id="experiences"></div>
+            <label>我的工作经验<select name="experiences" aria-describedby="experienceHint"></select></label>
+            <p id="experienceHint"></p>
           </div>
           <div>
-            <label>学历要求 <small>可多选</small></label>
-            <div class="chips" id="educations"></div>
-            <p>岗位要求不高于所选档位即可匹配。</p>
+            <label>我的最高学历<select name="educations" aria-describedby="educationHint"></select></label>
+            <p id="educationHint"></p>
           </div>
         </fieldset>
         <fieldset>
           <h2>
             <svg><use href="#msg" /></svg>采集与沟通
           </h2>
-          <div class="line">
-            <label for="active">招聘人活跃度</label
+          <div>
+            <div class="line">
+              <label for="active">招聘人活跃度</label
             ><select id="active" name="hr_activity_mode">
               <option>仅最近活跃</option>
               <option>跳过较久活跃</option>
               <option>不限</option>
             </select>
+            </div>
+            <p id="activeHint"></p>
           </div>
           <div class="switches">
             <div class="line">
@@ -226,6 +230,9 @@
             </div>
             <label class="toggle" title="优先排除少儿编程、Scratch 等教学岗位，即使提到 Python">
               <input type="checkbox" name="skip_kids_coding_teachers" /><span></span>排除少儿编程教学岗
+            </label>
+            <label class="toggle" title="按岗位名或明确的销售任务判断，保留销售系统研发等技术岗">
+              <input type="checkbox" name="skip_sales_roles" /><span></span>排除销售岗
             </label>
           </div>
           <div class="row">
@@ -327,7 +334,7 @@
         <div class="grow"></div>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.5.3</small>
+        ><small>v2.5.4</small>
       </footer>
     </main>
     <dialog id="extensionHelp">

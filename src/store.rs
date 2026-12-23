@@ -170,7 +170,7 @@ impl Store {
     }
     pub fn load(&self) -> Result<Options> {
         let path = self.0.join("settings.json");
-        let opt: Options = if path.try_exists()? {
+        let mut opt: Options = if path.try_exists()? {
             serde_json::from_reader(File::open(path)?)
                 .context("无法读取设置，请检查 settings.json")?
         } else {
@@ -183,6 +183,7 @@ impl Store {
                 Options::default()
             }
         };
+        opt.normalize_limits();
         Ok(opt)
     }
 

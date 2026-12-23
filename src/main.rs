@@ -42,6 +42,11 @@ fn initial(app: State<App>) -> Reply<Value> {
 }
 
 #[tauri::command]
+fn preview_salary(options: Options) -> Reply<SalaryPreview> {
+    options.salary_preview().map_err(err)
+}
+
+#[tauri::command]
 fn save(app: State<App>, options: Options) -> Reply<()> {
     app.store.save(&options).map_err(err)
 }
@@ -297,6 +302,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             initial,
+            preview_salary,
             save,
             login,
             start,

@@ -37,9 +37,34 @@ static SOFTWARE_ROLE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub const SKIP_KIDS_CODING: &str = "跳过：少儿编程教学岗";
+static SALES_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"销售(?:经理|代表|顾问|专员|主管|总监|工程师|助理|人员|岗|员|精英)|(?:电话|广告|渠道|网络|大客户|课程|软件)销售|销售(?:$|[（(【/·-])|业务员|电销").unwrap()
+});
+static SALES_DUTIES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:完成|达成|承担|负责)(?:公司下达的|个人|每月|月度|年度|团队|公司)?销售(?:任务|指标|业绩|目标)(?:[，。,、；！\s]|$)").unwrap()
+});
 
 impl Job {
-    pub fn kids_coding_teacher(&self) -> bool {
+    pub fn excluded_role(&self, opt: &Options) -> Option<&'static str> {
+        if opt.skip_kids_coding_teachers && self.kids_coding_teacher() {
+            return Some(SKIP_KIDS_CODING);
+        }
+        if opt.skip_sales_roles {
+            let title = self.title.replace(char::is_whitespace, "");
+            if (SALES_TITLE.is_match(&title)
+                && (!SOFTWARE_ROLE.is_match(&title)
+                    || title.contains("销售工程师")
+                    || title.ends_with("销售")))
+                || (!SOFTWARE_ROLE.is_match(&title)
+                    && SALES_DUTIES.is_match(&self.detail.description))
+            {
+                return Some("跳过：销售岗");
+            }
+        }
+        None
+    }
+
+    fn kids_coding_teacher(&self) -> bool {
         let title = self.title.replace(char::is_whitespace, "");
         let teacher = TEACHER.is_match(&title);
         if SOFTWARE_ROLE.is_match(&title)
