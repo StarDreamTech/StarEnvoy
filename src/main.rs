@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod archive;
+mod assistant;
 mod browser;
 mod engine;
 mod extension;
@@ -37,7 +39,7 @@ fn err(e: impl std::fmt::Display) -> String {
 fn initial(app: State<App>) -> Reply<Value> {
     let opt = app.store.load().map_err(err)?;
     Ok(
-        json!({"options":opt,"cities":CITIES.iter().map(|p|p.0).collect::<Vec<_>>(),"experiences":EXP,"educations":EDU}),
+        json!({"revision":assistant::config::revision(&opt),"options":opt,"cities":CITIES.iter().map(|p|p.0).collect::<Vec<_>>(),"experiences":EXP,"educations":EDU}),
     )
 }
 
@@ -47,8 +49,21 @@ fn preview_salary(options: Options) -> Reply<SalaryPreview> {
 }
 
 #[tauri::command]
-fn save(app: State<App>, options: Options) -> Reply<()> {
-    app.store.save(&options).map_err(err)
+fn save(app: State<App>, options: Options, revision: String) -> Reply<String> {
+    let _lock = app.store.lock().map_err(err)?;
+    assistant::config::check_revision(&app.store, &revision).map_err(err)?;
+    app.store.save(&options).map_err(err)?;
+    Ok(assistant::config::revision(&options))
+}
+
+#[tauri::command]
+fn ai_connection(app: State<App>) -> Reply<Value> {
+    Ok(json!({"connection":assistant::connection().map_err(err)?,"directory":app.store.0}))
+}
+
+#[tauri::command]
+fn install_skill() -> Reply<PathBuf> {
+    assistant::install(None).map_err(err)
 }
 
 #[tauri::command]
@@ -71,10 +86,12 @@ fn start(
     mut options: Options,
     use_current: bool,
     events: Channel<Event>,
-) -> Reply<()> {
+    revision: String,
+) -> Reply<String> {
     options.normalize();
     options.validate().map_err(err)?;
     let lock = app.store.lock().map_err(err)?;
+    assistant::config::check_revision(&app.store, &revision).map_err(err)?;
     let mut active = app.worker.lock().map_err(err)?;
     if active.is_some() {
         return Err("任务正在运行".into());
@@ -90,12 +107,34 @@ fn start(
     if !use_current {
         app.store.save(&options).map_err(err)?;
     }
+    let saved = if use_current {
+        revision
+    } else {
+        assistant::config::revision(&options)
+    };
     let previous = resume.take().filter(|_| use_current);
     let stop = Arc::new(AtomicBool::new(false));
     *active = Some(stop.clone());
     let store = app.store.clone();
     std::thread::spawn(move || {
+        let archive = Mutex::new(archive::Archive::begin(&store, &options).ok());
+        if archive.lock().unwrap().is_none() {
+            let _ = events.send(Event::Log(
+                "无法创建任务归档，请检查数据目录权限和可用空间".into(),
+            ));
+        }
         let emit = |e| {
+            let mut writer = archive.lock().unwrap();
+            if let Some(a) = writer.as_mut()
+                && a.record(&e).is_err()
+            {
+                *writer = None;
+                let _ = events.send(Event::Log("任务归档写入失败，日志和岗位可能不完整".into()));
+            }
+            drop(writer);
+            if matches!(e, Event::Search(_) | Event::Skipped(..)) {
+                return;
+            }
             if events.send(e).is_err() {
                 stop.store(true, Ordering::SeqCst)
             }
@@ -147,18 +186,24 @@ fn start(
             Err(e) if e.to_string() == "用户已停止" => (e.to_string(), false),
             Err(e) => (err(e), true),
         };
-        drop(lock);
-        if let Ok(mut worker) = handle.state::<App>().worker.lock() {
-            *worker = None
-        }
-        let _ = events.send(Event::Finished {
+        let finished = Event::Finished {
             message,
             error,
             login_required,
             resume_query,
-        });
+        };
+        if let Some(writer) = archive.lock().unwrap().as_mut()
+            && writer.record(&finished).is_err()
+        {
+            let _ = events.send(Event::Log("无法保存任务结束信息".into()));
+        }
+        drop(lock);
+        if let Ok(mut worker) = handle.state::<App>().worker.lock() {
+            *worker = None
+        }
+        let _ = events.send(finished);
     });
-    Ok(())
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -249,7 +294,7 @@ fn open_job(link: String) -> Reply<()> {
     open::that(url.as_str()).map_err(err)
 }
 
-fn data_dir(app: &tauri::App) -> tauri::Result<PathBuf> {
+fn data_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os("STARENVOY_DATA_DIR") {
         return Ok(std::path::absolute(dir)?);
     }
@@ -262,7 +307,11 @@ fn data_dir(app: &tauri::App) -> tauri::Result<PathBuf> {
     {
         return Ok(repo.join("data"));
     }
-    app.path().app_data_dir()
+    let identifier = include_str!("../tauri.conf.json");
+    let cfg: Value = serde_json::from_str(identifier)?;
+    Ok(dirs::data_dir()
+        .ok_or_else(|| anyhow::anyhow!("找不到应用数据目录"))?
+        .join(cfg["identifier"].as_str().expect("Tauri identifier")))
 }
 
 fn main() {
@@ -274,9 +323,12 @@ fn main() {
         }
         return;
     }
+    if assistant::dispatch() {
+        return;
+    }
     tauri::Builder::default()
         .setup(|app| {
-            let store = Store::init(data_dir(app)?)?;
+            let store = Store::init(data_dir()?)?;
             // Refresh the unpacked extension in place after an application upgrade.
             // The folder button retries and reports errors without blocking dedicated mode.
             if let Ok(dir) = app.path().app_local_data_dir() {
@@ -302,6 +354,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             initial,
+            ai_connection,
+            install_skill,
             preview_salary,
             save,
             login,

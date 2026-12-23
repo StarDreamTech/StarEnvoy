@@ -13,6 +13,7 @@ let tab = 'filters',
   pairing = false,
   ready = false,
   page = 1;
+let revision, dirty = false, saving = Promise.resolve();
 let noticeTimer,
   saveTimer,
   renderFrame,
@@ -182,17 +183,24 @@ function updated(event) {
   if (['city', 'query', 'title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
   if (!loginRequired && !failure) readyState();
   clearTimeout(saveTimer);
+  dirty = true;
   saveTimer = setTimeout(save, 400);
 }
-async function save() {
+function save() {
+  saveTimer = null;
   if (!ready || running || !form.checkValidity()) return;
-  try {
-    await invoke('save', { options: options() });
-    $('savedText').textContent = '设置已保存在本机';
-  } catch (e) {
-    $('savedText').textContent = '保存失败';
-    notice(String(e));
-  }
+  const snapshot = options();
+  saving = saving.then(async () => {
+    try {
+      revision = await invoke('save', { options: snapshot, revision });
+      dirty = JSON.stringify(snapshot) !== JSON.stringify(options());
+      $('savedText').textContent = '设置已保存在本机';
+    } catch (e) {
+      $('savedText').textContent = '有未保存的编辑';
+      notice(String(e));
+      await refreshSettings();
+    }
+  });
 }
 function setRunning(value) {
   running = value;
@@ -258,6 +266,7 @@ $('showExtension').onclick = async () => {
 };
 async function start(useCurrent = false) {
   clearTimeout(saveTimer);
+  saveTimer = null;
   const snapshot = options();
   if (useCurrent) snapshot.auto_contact = false;
   setRunning(true);
@@ -266,7 +275,9 @@ async function start(useCurrent = false) {
   const queued = [];
   channel.onmessage = (msg) => queued.push(msg);
   try {
-    await invoke('start', { options: snapshot, events: channel, useCurrent });
+    await saving;
+    revision = await invoke('start', { options: snapshot, events: channel, useCurrent, revision });
+    if (!useCurrent) dirty = false;
     loginRequired = false;
     failure = null;
     jobs.length = 0;
@@ -278,6 +289,7 @@ async function start(useCurrent = false) {
   } catch (e) {
     channel = null;
     setRunning(false);
+    await refreshSettings();
     setState('无法启动', String(e), true);
     notice(String(e));
   }
@@ -549,6 +561,37 @@ $('clear').onclick = () => {
   render();
 };
 $('clearLog').onclick = () => $('entries').replaceChildren();
+$('assistant').onclick = async () => {
+  const config = await send('ai_connection');
+  if (!config) return;
+  $('mcpConfig').value = JSON.stringify(config.connection, null, 2);
+  $('dataPath').textContent = config.directory;
+  $('aiData').open = false;
+  $('aiStatus').textContent = '';
+  $('aiHelp').showModal();
+};
+$('openData').onclick = async () => {
+  try { await invoke('show_folder'); } catch (e) { $('aiStatus').textContent = String(e); }
+};
+$('copyMcp').onclick = async () => {
+  const box = $('mcpConfig');
+  try {
+    await navigator.clipboard.writeText(box.value);
+    $('aiStatus').textContent = '已复制 MCP 配置';
+  } catch {
+    box.focus();
+    box.select();
+    $('aiStatus').textContent = document.execCommand('copy')
+      ? '已复制 MCP 配置' : '已选中配置，请按 ⌘C 或 Ctrl+C 复制';
+  }
+};
+$('addSkill').onclick = async () => {
+  try {
+    $('aiStatus').textContent = '已安装到 ' + await invoke('install_skill');
+  } catch (e) {
+    $('aiStatus').textContent = String(e);
+  }
+};
 $('github').onclick = () => send('open_github');
 $('folder').onclick = () => send('show_folder');
 $('refresh').onclick = reload;
@@ -571,6 +614,31 @@ window.addEventListener('blur', () => {
     save();
   }
 });
+async function refreshSettings(discard = false) {
+  if (!ready || running || $('confirm').open) return;
+  const previous = revision;
+  const data = await send('initial');
+  if (!data || data.revision === revision || running || previous !== revision || $('confirm').open) return;
+  if (dirty && !discard) {
+    $('savedText').textContent = '条件已更新，本地编辑未保存';
+    $('reloadSettings').hidden = false;
+    return;
+  }
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  failure = null;
+  loginRequired = false;
+  populate(data);
+  $('savedText').textContent = '已同步最新条件';
+}
+window.addEventListener('focus', async () => {
+  await saving;
+  await refreshSettings();
+});
+$('reloadSettings').onclick = async () => {
+  await saving;
+  await refreshSettings(true);
+};
 async function init() {
   const data = await send('initial');
   if (!data) {
@@ -578,9 +646,17 @@ async function init() {
     return;
   }
   data.cities.forEach((c) => field('city').add(new Option(c, c)));
+  populate(data);
+  ready = true;
+  $('start').disabled = false;
+}
+function populate(data) {
+  revision = data.revision;
+  dirty = false;
+  $('reloadSettings').hidden = true;
   for (const [k, v] of Object.entries(data.options)) {
     if (k === 'experiences' || k === 'educations') {
-      for (const name of data[k]) {
+      if (!ready) for (const name of data[k]) {
         const label = name === '经验不限' ? '仅限无经验要求' : name === '不限' ? '不限制' : name;
         field(k).add(new Option(label, name));
       }
@@ -589,9 +665,7 @@ async function init() {
     else if (typeof v === 'boolean') field(k).checked = v;
     else field(k).value = Array.isArray(v) ? v.join('\n') : v;
   }
-  ready = true;
   sync();
   readyState();
-  $('start').disabled = false;
 }
 init();

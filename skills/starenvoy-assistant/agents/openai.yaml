@@ -1,0 +1,4 @@
+interface:
+  display_name: "星使求职助手"
+  short_description: "根据求职偏好预览并填写星使筛选条件，指导用户操作桌面端"
+  default_prompt: "使用 $starenvoy-assistant 帮我设置星使的岗位条件，说明筛选效果和下一步操作。"

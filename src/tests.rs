@@ -1372,3 +1372,79 @@ fn python_match_keeps_other_filters_and_deduplication() {
     assert_eq!(run(&options()).1, 1);
     assert_eq!(run(&options()), (0, 0, vec!["cards".into()]));
 }
+
+#[test]
+fn analyze_a_collected_run_without_touching_contact_history() {
+    use crate::archive::{Archive, read};
+    let (_dir, store) = temp();
+    let opt = Options {
+        auto_contact: false,
+        ..options()
+    };
+    let archive = RefCell::new(Archive::begin(&store, &opt).unwrap());
+    let mut low = job("low");
+    low.salary = "5-8K".into();
+    low.education = "博士".into();
+    let mut phd = job("phd");
+    phd.education = "博士".into();
+    let good = job("good");
+    let page = MockPage {
+        jobs: vec![low, phd, good.clone(), good],
+        ..MockPage::default()
+    };
+    let mut run = Run {
+        page,
+        opt: &opt,
+        store: &store,
+        stop: &AtomicBool::new(false),
+        stats: Stats::default(),
+        emit: &|event| {
+            archive.borrow_mut().record(&event).unwrap();
+        },
+    };
+    let message = run.execute().unwrap();
+    assert!(!run.page.actions.iter().any(|s| s == "contact"));
+    assert_eq!(read(&store, "summary", json!({})).unwrap()["ended"], false);
+    archive
+        .borrow_mut()
+        .record(&Event::Finished {
+            message,
+            error: false,
+            login_required: false,
+            resume_query: None,
+        })
+        .unwrap();
+    drop(archive);
+    let runs = read(&store, "runs", json!({})).unwrap();
+    let id = &runs["items"][0]["run_id"];
+    assert!(id.is_string());
+    let summary = read(&store, "summary", json!({"run_id":id})).unwrap();
+    assert_eq!(summary["evaluated"], 3);
+    assert_eq!(summary["matched"], 1);
+    assert_eq!(summary["skip_categories"], json!({"薪资":1,"学历":1}));
+    assert_eq!(
+        summary["by_query"],
+        json!([{"query":"Python","skipped":2,"matched":1}])
+    );
+    assert_eq!(summary["ended"], true);
+    let first = read(&store, "jobs", json!({"limit":1,"outcome":"skipped"})).unwrap();
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["next_offset"], 1);
+    let second = read(&store, "jobs", json!({"offset":1,"outcome":"skipped"})).unwrap();
+    assert_eq!(second["items"][0]["category"], "学历");
+    let jobs = read(&store, "jobs", json!({"outcome":"matched"})).unwrap();
+    assert!(jobs["items"][0].get("description").is_none());
+    let detail = read(
+        &store,
+        "jobs",
+        json!({"include_description":true,"query":"rust"}),
+    )
+    .unwrap();
+    assert_eq!(detail["items"][0]["description"], "需要 Rust");
+    assert_eq!(
+        read(&store, "logs", json!({"query":"跳过 Python"})).unwrap()["total"],
+        2
+    );
+    assert!(read(&store, "jobs", json!({"run_id":"../../"})).is_err());
+    assert!(!store.path().exists());
+}

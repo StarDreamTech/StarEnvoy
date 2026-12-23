@@ -61,6 +61,9 @@ pub enum Event {
     Log(String),
     Stats(Stats),
     Job(Box<Job>),
+    // Consumed by the local archive, never sent over the UI channel.
+    Search(String),
+    Skipped(Box<Job>, String, &'static str),
     Finished {
         message: String,
         error: bool,
@@ -309,11 +312,15 @@ impl<P: Page> Run<'_, P> {
         bail!("未收到明确的成功回执")
     }
 
-    fn skip(&mut self, mut job: Job, status: &str, reason: &str) -> Result<()> {
+    fn skipped(&mut self, job: Job, reason: &str, category: &'static str) {
+        self.stats.skipped += 1;
         self.log(format!("跳过 {} · {reason}", job.title));
+        (self.emit)(Event::Skipped(Box::new(job), reason.to_owned(), category));
+    }
+    fn skip(&mut self, mut job: Job, status: &'static str, reason: &str) -> Result<()> {
         job.status = status.into();
         self.store.append(&Record::new(&job, self.opt))?;
-        self.stats.skipped += 1;
+        self.skipped(job, reason, status);
         Ok(())
     }
     fn process(&mut self, mut job: Job, known: &HashSet<String>) -> Result<()> {
@@ -329,13 +336,18 @@ impl<P: Page> Run<'_, P> {
         let check_stack =
             self.opt.allow_python_alternatives && self.opt.keyword_mode == "包含任一关键词";
         if !title_matches && !check_stack {
-            self.stats.skipped += 1;
-            self.log(format!("跳过 {} · 岗位名未满足关键词", job.title));
+            self.skipped(job, "岗位名未满足关键词", "标题");
             return Ok(());
         }
         if let Some(reason) = job.reject(self.opt) {
-            self.stats.skipped += 1;
-            self.log(format!("跳过 {} · {reason}", job.title));
+            let category = if reason.starts_with("经验") {
+                "经验"
+            } else if reason.starts_with("学历") {
+                "学历"
+            } else {
+                "薪资"
+            };
+            self.skipped(job, &reason, category);
             return Ok(());
         }
         if let Some(status) = job.hr.reject(self.opt) {
@@ -343,8 +355,7 @@ impl<P: Page> Run<'_, P> {
         }
         let duplicate = known.contains(&job.key());
         if duplicate && self.opt.auto_contact {
-            self.stats.skipped += 1;
-            self.log(format!("跳过 {} · 历史已沟通或待核实", job.title));
+            self.skipped(job, "历史已沟通或待核实", "历史记录");
             return Ok(());
         }
         if self.opt.need_detail() {
@@ -359,11 +370,8 @@ impl<P: Page> Run<'_, P> {
             if job.detail.description.trim().is_empty()
                 && (self.opt.auto_contact || !self.opt.requirement_block_keywords.is_empty())
             {
-                self.stats.skipped += 1;
-                self.log(format!(
-                    "跳过 {} · {}，无法核实岗位要求",
-                    job.title, job.detail.status
-                ));
+                let reason = format!("{}，无法核实岗位要求", job.detail.status);
+                self.skipped(job, &reason, "详情未核实");
                 return Ok(());
             }
         }
@@ -377,11 +385,7 @@ impl<P: Page> Run<'_, P> {
                 self.log(format!("{} · 命中 Python 技术栈「{term}」", job.title));
             }
             RequirementMatch::Clear if !title_matches => {
-                self.stats.skipped += 1;
-                self.log(format!(
-                    "跳过 {} · 岗位名未满足关键词，未找到 Python 技术栈",
-                    job.title
-                ));
+                self.skipped(job, "岗位名未满足关键词，未找到 Python 技术栈", "标题");
                 return Ok(());
             }
             RequirementMatch::Clear => (),
@@ -489,6 +493,7 @@ impl<P: Page> Run<'_, P> {
                     continue;
                 }
                 self.check()?;
+                (self.emit)(Event::Search(query.clone()));
                 let word = format!("{}/{} · {query}", index + 1, urls.len());
                 self.status(format!("等待岗位列表 · {word}"));
                 if current {

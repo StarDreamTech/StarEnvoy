@@ -20,6 +20,31 @@ brew trust --cask stardreamtech/tap/starenvoy && brew install --cask stardreamte
 
 ![星使采集设置](assets/desktop.png)
 
+## 让 AI 帮你填条件和复盘
+
+从 2.6 开始，星使的可执行文件同时提供 CLI 和本地 MCP 服务。桌面底部的 **AI 助手** 会显示程序路径和连接配置。AI 客户端可以读取筛选条件、任务记录和岗位，保存用户要求的筛选修改。客户端可能把查询结果发送给它的模型服务。星使的 AI 工具无法启动任务或切换自动沟通。
+
+1. **连接 MCP**。在星使点「复制 MCP 配置」，将 `starenvoy` 项合并到客户端的 `mcpServers`。如果客户端分别填写命令和参数，命令填 `command` 中的可执行文件路径，参数只填 `mcp`，传输方式选 stdio。移动应用后请重新复制。
+2. **安装 [星使求职助手 Skill](skills/starenvoy-assistant/SKILL.md)**。点「安装 Skill」写入 `~/.agents/skills/starenvoy-assistant`，重启支持该目录的客户端并新建对话。其他客户端可运行 `starenvoy skill install <技能父目录>`，例如 `starenvoy skill install ~/.claude/skills`。重复安装会保留用户修改。Skill 可通过 MCP 或命令行工作。
+3. **直接提需求**。例如「我是本科，想在上海找全栈，能给到 10K 即可，追加排除外包。先预览，告诉我会跳过哪些报价。」确认后让 AI 保存。切回星使会同步条件。遇到同时编辑，核对后可放弃窗口中的编辑并刷新。由你在桌面核对账号、模式和条件后启动。
+4. **让 AI 复盘**。例如「按最近三次任务统计全栈岗位的跳过原因，列出具体岗位和当时的条件，区分页面故障与条件不匹配。先给调整建议。」详见下方[数据与查询](#本地数据)。
+
+macOS 版可用 `/Applications/StarEnvoy.app/Contents/MacOS/starenvoy`。Homebrew 安装后可直接输入 `starenvoy`。Codex CLI 也可执行 `codex mcp add starenvoy -- /Applications/StarEnvoy.app/Contents/MacOS/starenvoy mcp`。Windows 在 PowerShell 中按「AI 助手」给出的路径执行，例如 `& "$env:LOCALAPPDATA\StarEnvoy\starenvoy.exe" guide | Out-String`。Windows 图形程序请用管道接收输出，传递中文时使用 UTF-8。
+
+| CLI 命令 | MCP 工具 | 用途 |
+| --- | --- | --- |
+| `starenvoy guide` | `starenvoy_guide` | 操作指南与筛选说明 |
+| `starenvoy config get` | `starenvoy_get` | 当前条件、搜索顺序、薪资示例 |
+| `starenvoy config schema` | `starenvoy_schema` | 可改字段、类型、范围和枚举 |
+| `starenvoy config preview -` | `starenvoy_preview` | 预览局部修改，返回 changes 和 preview_id |
+| `starenvoy config apply -` | `starenvoy_apply` | 按预览保存，更改内容或原设置已变化时请重新预览 |
+
+CLI 的 `-` 表示从标准输入读取一个 JSON 对象，也可直接传 JSON 参数。以下命令只预览。保存时将上一步返回的 `preview_id` 作为 `patch` 同级字段，用 `config apply` 提交。用 `append_exclusions` 和 `append_titles` 追加关键词，直接提交完整数组会替换原值。
+
+```sh
+starenvoy config preview '{"patch":{"city":"上海","educations":["本科"],"salary_mode":"最高月薪不低于","salary_k":10,"append_exclusions":["外包"]}}'
+```
+
 ## 第一次使用
 
 点击星使窗口右上角的 GitHub 图标，系统会用默认浏览器打开[星使仓库](https://github.com/StarDreamTech/StarEnvoy)，可以查看使用说明、下载新版或反馈问题。
@@ -58,6 +83,31 @@ brew trust --cask stardreamtech/tap/starenvoy && brew install --cask stardreamte
 如果 **岗位结果** 出现 **读取原标签页**，请保留星使打开的那个标签页，按网站提示完成验证，再选择提示中的城市和搜索词。岗位列表出现后，点击 **读取原标签页**。此操作只采集当前搜索词，不会自动沟通。该入口只在搜索受阻且本次尚未读到岗位时提供。关闭标签页或退出星使后需要重新开始采集。
 
 请遵守平台服务条款、频率限制和隐私要求。遇到登录、安全验证或平台沟通上限会停止任务。点击停止后，已经发出的操作无法撤回，星使会继续等待该次操作的回执。
+
+### 查找日志和岗位
+
+Windows 默认目录为 `%APPDATA%\com.stardreamfly.starenvoy`，macOS 为 `~/Library/Application Support/com.stardreamfly.starenvoy/`。以底部「数据目录」或 `starenvoy data paths` 显示的本机绝对路径为准。自定义目录时请确保 CLI、MCP 与桌面指向同一目录。每次任务各有一个 `runs/<run_id>/` 文件夹，JSONL 文件每行一个 JSON 对象。
+
+| 内容 | 文件 | CLI | MCP |
+| --- | --- | --- | --- |
+| 实际路径 | 数据目录 | `starenvoy data paths` | `starenvoy_paths` |
+| 任务列表，最新在前 | `runs/` | `starenvoy data runs` | `starenvoy_runs` |
+| 当时的条件、按搜索词统计、跳过原因、结束信息 | `runs/<run_id>/filters.json` 和同目录明细 | `starenvoy data summary` | `starenvoy_summary` |
+| 采集日志、重试与异常 | `runs/<run_id>/logs.jsonl` | `starenvoy data logs` | `starenvoy_logs` |
+| 匹配、跳过及原因 | `runs/<run_id>/jobs.jsonl` | `starenvoy data jobs` | `starenvoy_jobs` |
+| 新旧版沟通和部分跳过记录 | `contact_history.jsonl` | `starenvoy data history` | `starenvoy_history` |
+
+```sh
+starenvoy data runs '{"limit":3}'
+starenvoy data summary
+starenvoy data jobs '{"query":"全栈","outcome":"skipped","limit":10}'
+starenvoy data logs '{"query":"重试"}'
+starenvoy data history '{"query":"Python","offset":0}'
+```
+
+- summary、logs、jobs 默认选最新任务。指定任务时传 `{"run_id":"从 runs 复制的编号"}`，连续分析时使用同一编号。列表默认 20 条，最多 100 条，把 next_offset 作为下一页的 offset。logs、jobs、history 支持 query 子串匹配。jobs 的 outcome 可选 matched 或 skipped。默认省略职位描述，传 `include_description: true` 可取已读取描述的前 2000 字。岗位结果页还可导出 CSV。
+- 统计只计入本次任务内去重后已作出筛选决定的岗位，归入首次遇到它的搜索词。每条记录只列首个跳过原因。ended 为 false 表示还没看到结束记录，可能正在运行或意外中断。invalid 表示无法解析的行数。2.6 以前的窗口日志和未保存的岗位无法补回，旧版沟通记录不能用来计算总体匹配率。
+- 窗口里的清空按钮只清除显示。归档保留在本机，任务结束后可在数据目录删除对应任务文件夹。请保留沟通记录供去重使用。
 
 ## 搜索与重试
 

@@ -50,6 +50,11 @@ jobs:
           $setup = Start-Process .\StarEnvoy-Windows-x64-setup.exe -ArgumentList "/S /D=$installDir" -Wait -PassThru
           if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
           $exe = Join-Path $installDir 'starenvoy.exe'
+          $env:STARENVOY_DATA_DIR = Join-Path $env:RUNNER_TEMP 'starenvoy-smoke'
+          $env:STARENVOY_EXE = $exe
+          node tests/installed.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item Env:STARENVOY_DATA_DIR
           $app = Start-Process $exe -PassThru
           try {
             $ext = Join-Path $env:LOCALAPPDATA 'com.stardreamfly.starenvoy\StarEnvoy-Extension'

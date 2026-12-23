@@ -295,7 +295,7 @@
           <div class="grow"></div>
           <label class="check"><input type="checkbox" id="expand" />全部列</label>
           <button id="import">导入旧记录</button><button id="refresh">刷新</button>
-          <button id="clear">清空结果</button><button id="export" class="primary">导出 CSV</button>
+          <button id="clear">清空本页结果</button><button id="export" class="primary">导出 CSV</button>
         </div>
         <div class="scroll">
           <table>
@@ -323,7 +323,7 @@
           <h2>采集日志</h2>
           <div class="grow"></div>
           <label class="check"><input type="checkbox" id="follow" checked />跟随最新</label
-          ><button id="clearLog">清空日志</button>
+          ><button id="clearLog">清空窗口日志</button>
         </div>
         <div id="entries" class="scroll"></div>
       </section>
@@ -332,11 +332,36 @@
           ><svg><use href="#check" /></svg><span id="savedText">设置自动保存在本机</span></span
         >
         <div class="grow"></div>
+        <button id="reloadSettings" hidden>放弃本地编辑并刷新</button>
+        <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.5.4</small>
+        ><small>v2.6.0</small>
       </footer>
     </main>
+    <dialog id="aiHelp" aria-labelledby="aiTitle">
+      <h2 id="aiTitle">让你的 AI 帮你填条件</h2>
+      <p>试着说「帮我找上海的全栈岗位，月薪能给到 10K 就行。先让我看看哪些报价会被保留。」</p>
+      <label for="mcpConfig">连接 MCP · 复制到 AI 客户端的本地服务器设置</label>
+      <textarea id="mcpConfig" rows="6" readonly spellcheck="false"></textarea>
+      <p class="hint">已有 mcpServers 时只合并 starenvoy 项。使用命令行时，用上面 command 的路径运行 <code>guide</code>。</p>
+      <p><b>安装 Skill</b> 可让 Codex 等客户端学会填写和讲解条件。安装到 <code>~/.agents/skills</code> 后，重启客户端并新建对话。</p>
+      <p class="hint">连接的 AI 可读取日志、岗位和沟通记录，也可保存筛选条件。请核对后自行启动任务。</p>
+      <details id="aiData">
+        <summary>日志和岗位存在哪里？如何让 AI 分析？</summary>
+        <p>试着说「分析最近三次任务，列出全栈岗位被跳过的原因和调整建议，先别改设置。」</p>
+        <p id="dataPath"></p>
+        <p>每次任务保存在 <code>runs/任务编号/</code>。<code>logs.jsonl</code> 是采集日志，<code>jobs.jsonl</code> 是匹配和跳过的岗位，<code>filters.json</code> 是当时的条件。旧版只保留 <code>contact_history.jsonl</code> 中的部分记录。</p>
+        <p>用 <code>starenvoy data summary</code> 看最近一次汇总，<code>data jobs</code> 和 <code>data logs</code> 查明细。清空窗口只影响显示，退出任务后可手动删除对应归档。</p>
+        <button type="button" id="openData">打开数据目录</button>
+      </details>
+      <div id="aiStatus" role="status"></div>
+      <form method="dialog">
+        <button value="close">关闭</button>
+        <button type="button" id="addSkill">安装 Skill</button>
+        <button type="button" class="primary" id="copyMcp">复制 MCP 配置</button>
+      </form>
+    </dialog>
     <dialog id="extensionHelp">
       <h2><svg><use href="#plane" /></svg>连接常用浏览器</h2>
       <ol>
