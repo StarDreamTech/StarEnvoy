@@ -58,7 +58,7 @@ fn save(app: State<App>, options: Options, revision: String) -> Reply<String> {
 
 #[tauri::command]
 fn ai_connection(app: State<App>) -> Reply<Value> {
-    Ok(json!({"connection":assistant::connection().map_err(err)?,"directory":app.store.0}))
+    assistant::desktop_info(&app.store).map_err(err)
 }
 
 #[tauri::command]

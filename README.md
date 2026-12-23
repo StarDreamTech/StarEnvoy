@@ -24,10 +24,14 @@ brew trust --cask stardreamtech/tap/starenvoy && brew install --cask stardreamte
 
 从 2.6 开始，星使的可执行文件同时提供 CLI 和本地 MCP 服务。桌面底部的 **AI 助手** 会显示程序路径和连接配置。AI 客户端可以读取筛选条件、任务记录和岗位，保存用户要求的筛选修改。客户端可能把查询结果发送给它的模型服务。星使的 AI 工具无法启动任务或切换自动沟通。
 
-1. **连接 MCP**。在星使点「复制 MCP 配置」，将 `starenvoy` 项合并到客户端的 `mcpServers`。如果客户端分别填写命令和参数，命令填 `command` 中的可执行文件路径，参数只填 `mcp`，传输方式选 stdio。移动应用后请重新复制。
-2. **安装 [星使求职助手 Skill](skills/starenvoy-assistant/SKILL.md)**。点「安装 Skill」写入 `~/.agents/skills/starenvoy-assistant`，重启支持该目录的客户端并新建对话。其他客户端可运行 `starenvoy skill install <技能父目录>`，例如 `starenvoy skill install ~/.claude/skills`。重复安装会保留用户修改。Skill 可通过 MCP 或命令行工作。
+**直接复制提示词**。打开「AI 助手 → 提示词」，选「分析投递历史」或「根据简历定制」。可在预览框内补充需求，点「复制提示词」后粘贴到自己的 AI。历史分析默认查看最近三次任务，简历分析需要另附脱敏简历。两种提示词默认只要求建议和预览。
+
+提示词可附带当前电脑的 CLI 可执行文件路径、MCP stdio 配置和 Skill 文档位置。星使本地工具免密。未安装 Skill 时，星使会在数据目录提供随版本内置的文档副本。路径可能包含系统用户名，使用网页 AI 时可取消勾选「附带本机 CLI、MCP 配置和 Skill 文档路径」，自行提供脱敏材料。复制操作只复制预览框中的文字。
+
+1. **连接 MCP**。切换到「连接与数据」，点「复制 MCP 配置」，将 `starenvoy` 项合并到客户端的 `mcpServers`。如果客户端分别填写命令和参数，命令填 `command` 中的可执行文件路径，参数只填 `mcp`，传输方式选 stdio。移动应用后请重新复制。
+2. **安装 [星使求职助手 Skill](skills/starenvoy-assistant/SKILL.md)**。在「连接与数据」点「安装 Skill」写入 `~/.agents/skills/starenvoy-assistant`，重启支持该目录的客户端并新建对话。其他客户端可运行 `starenvoy skill install <技能父目录>`，例如 `starenvoy skill install ~/.claude/skills`。重复安装会保留用户修改。Skill 可通过 MCP 或命令行工作。
 3. **直接提需求**。例如「我是本科，想在上海找全栈，能给到 10K 即可，追加排除外包。先预览，告诉我会跳过哪些报价。」确认后让 AI 保存。切回星使会同步条件。遇到同时编辑，核对后可放弃窗口中的编辑并刷新。由你在桌面核对账号、模式和条件后启动。
-4. **让 AI 复盘**。例如「按最近三次任务统计全栈岗位的跳过原因，列出具体岗位和当时的条件，区分页面故障与条件不匹配。先给调整建议。」详见下方[数据与查询](#本地数据)。
+4. **让 AI 复盘**。例如「按最近三次任务统计全栈岗位的跳过原因，列出具体岗位和当时的条件，区分页面故障与条件不匹配。先给调整建议。」详见下方[数据与查询](#查找日志和岗位)。
 
 macOS 版可用 `/Applications/StarEnvoy.app/Contents/MacOS/starenvoy`。Homebrew 安装后可直接输入 `starenvoy`。Codex CLI 也可执行 `codex mcp add starenvoy -- /Applications/StarEnvoy.app/Contents/MacOS/starenvoy mcp`。Windows 在 PowerShell 中按「AI 助手」给出的路径执行，例如 `& "$env:LOCALAPPDATA\StarEnvoy\starenvoy.exe" guide | Out-String`。Windows 图形程序请用管道接收输出，传递中文时使用 UTF-8。
 

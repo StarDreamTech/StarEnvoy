@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>星使 / StarEnvoy</title>
     <link rel="stylesheet" href="app.css" />
+    <script defer src="prompts.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -336,12 +337,45 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.6.0</small>
+        ><small>v2.6.1</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">
-      <h2 id="aiTitle">让你的 AI 帮你填条件</h2>
-      <p>试着说「帮我找上海的全栈岗位，月薪能给到 10K 就行。先让我看看哪些报价会被保留。」</p>
+      <div class="aiHeading">
+        <h2 id="aiTitle">AI 助手</h2>
+        <button type="button" id="aiClose" aria-label="关闭 AI 助手">×</button>
+      </div>
+      <div class="aiSections" role="group" aria-label="助手功能">
+        <button id="showPrompts" aria-pressed="true" aria-controls="promptPanel">提示词</button>
+        <button id="showConnection" aria-pressed="false" aria-controls="connectionPanel">连接与数据</button>
+      </div>
+      <section id="promptPanel" aria-label="提示词">
+        <div class="promptChoices" role="group" aria-label="选择用途">
+          <button id="historyPrompt" type="button" aria-pressed="true">
+            <svg aria-hidden="true"><use href="#clock" /></svg>
+            <span><b>分析投递历史</b><small>找出错过岗位的原因</small></span>
+          </button>
+          <button id="resumePrompt" type="button" aria-pressed="false">
+            <svg aria-hidden="true"><use href="#case" /></svg>
+            <span><b>根据简历定制</b><small>把经历转成筛选条件</small></span>
+          </button>
+        </div>
+        <div class="promptLabel">
+          <label for="promptText">提示词预览 · 可编辑</label>
+          <button id="resetPrompt" type="button">恢复默认</button>
+        </div>
+        <textarea id="promptText" spellcheck="false" aria-describedby="promptHint"></textarea>
+        <label class="check"><input id="includePaths" type="checkbox" checked />附带本机 CLI、MCP 配置和 Skill 文档路径</label>
+        <p class="hint" id="promptHint"></p>
+        <div class="promptActions">
+          <span id="promptStatus" role="status"></span>
+          <button type="button" class="primary" id="copyPrompt">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>
+            复制提示词
+          </button>
+        </div>
+      </section>
+      <section id="connectionPanel" aria-label="连接与数据" hidden>
       <label for="mcpConfig">连接 MCP · 复制到 AI 客户端的本地服务器设置</label>
       <textarea id="mcpConfig" rows="6" readonly spellcheck="false"></textarea>
       <p class="hint">已有 mcpServers 时只合并 starenvoy 项。使用命令行时，用上面 command 的路径运行 <code>guide</code>。</p>
@@ -361,6 +395,7 @@
         <button type="button" id="addSkill">安装 Skill</button>
         <button type="button" class="primary" id="copyMcp">复制 MCP 配置</button>
       </form>
+      </section>
     </dialog>
     <dialog id="extensionHelp">
       <h2><svg><use href="#plane" /></svg>连接常用浏览器</h2>

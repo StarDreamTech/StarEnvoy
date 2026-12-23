@@ -70,6 +70,38 @@ pub fn install(root: Option<PathBuf>) -> Result<PathBuf> {
     Ok(target)
 }
 
+// A prompt should point to a readable guide even before a client installs the Skill.
+// Keep the bundled copy separate from the user's editable Skill directory.
+fn prompt_guide(data: &std::path::Path, installed: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = installed
+        && path.is_file()
+    {
+        return Ok(path);
+    }
+    let dir = data.join("assistant").join(env!("CARGO_PKG_VERSION"));
+    let path = dir.join("SKILL.md");
+    if fs::read_to_string(&path).ok().as_deref() != Some(SKILL) {
+        fs::create_dir_all(&dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::Write::write_all(&mut temp, SKILL.as_bytes())?;
+        temp.persist_noclobber(&path)?;
+    }
+    Ok(path)
+}
+
+pub fn desktop_info(store: &Store) -> Result<Value> {
+    let installed = skill_root()
+        .ok()
+        .map(|d| d.join("starenvoy-assistant").join("SKILL.md"));
+    let guide = prompt_guide(&store.0, installed).ok();
+    let url = format!(
+        "{}/blob/v{}/skills/starenvoy-assistant/SKILL.md",
+        env!("CARGO_PKG_REPOSITORY"),
+        env!("CARGO_PKG_VERSION")
+    );
+    Ok(json!({"connection":connection()?,"directory":store.0,"guide":guide,"guideUrl":url}))
+}
+
 pub fn connection() -> Result<Value> {
     let mut entry = json!({"command":env::current_exe()?,"args":["mcp"]});
     if env::var_os("STARENVOY_DATA_DIR").is_some() {
@@ -165,4 +197,28 @@ pub fn dispatch() -> bool {
         std::process::exit(1);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guide_exists_before_install_and_preserves_local_edits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("data");
+        let skills = root.path().join("skills");
+        let installed = skills.join("starenvoy-assistant").join("SKILL.md");
+        let resolve = || prompt_guide(&data, Some(installed.clone()));
+        let bundled = resolve()?;
+        assert_eq!(fs::read_to_string(&bundled)?, SKILL);
+        assert!(!skills.exists());
+        fs::write(&bundled, "custom")?;
+        assert!(resolve().is_err());
+        assert_eq!(fs::read_to_string(&bundled)?, "custom");
+        install(Some(skills))?;
+        assert_eq!(resolve()?, installed);
+        assert_eq!(fs::read_to_string(installed)?, SKILL);
+        Ok(())
+    }
 }

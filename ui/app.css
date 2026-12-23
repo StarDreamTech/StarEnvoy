@@ -769,10 +769,70 @@ dialog {
   color: var(--ink);
 }
 #aiHelp {
-  width: min(510px, 90vw);
+  width: min(620px, 90vw);
   max-height: 92vh;
   overflow-y: auto;
 }
+.aiHeading, .promptLabel, .promptActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#aiClose, #resetPrompt, .aiSections button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 30px;
+  color: #536b7e;
+}
+#aiClose { width: 30px; font-size: 22px; }
+.aiSections {
+  display: flex;
+  gap: 26px;
+  margin: 10px 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.aiSections button { min-height: 36px; border-radius: 0; border-bottom: 2px solid transparent; }
+.aiSections button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.promptChoices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.promptChoices button {
+  padding: 12px 16px;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 12px;
+}
+.promptChoices button[aria-pressed="true"] {
+  color: #006b66;
+  background: #edf9f7;
+  border-color: #159d90;
+}
+.promptChoices svg { width: 21px; height: 21px; }
+.promptChoices small { display: block; margin-top: 4px; font-size: 12px; color: #536b7e; }
+.promptLabel { margin-top: 12px; }
+#resetPrompt { color: var(--accent); font-size: 12px; }
+#promptText {
+  display: block;
+  width: 100%;
+  height: clamp(136px, 26vh, 256px);
+  margin: 4px 0 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  resize: vertical;
+  padding: 12px;
+}
+#promptPanel .check { font-size: 13px; }
+#promptPanel #promptHint { margin: 6px 0 14px; color: #536b7e; }
+#promptStatus { color: var(--accent); font-size: 13px; }
 #aiHelp p {
   line-height: 1.55;
   margin: 12px 0;

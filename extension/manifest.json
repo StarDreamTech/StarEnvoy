@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "星使 · BOSS 标签页助手",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "minimum_chrome_version": "116",
   "description": "在星使桌面端点击开始，自动在独立的 BOSS 任务页搜索、筛选和沟通。",
   "permissions": [

@@ -561,9 +561,53 @@ $('clear').onclick = () => {
   render();
 };
 $('clearLog').onclick = () => $('entries').replaceChildren();
+let assistantInfo;
+let promptPurpose = 'history';
+const promptDrafts = new Map();
+function renderPrompt() {
+  const local = $('includePaths').checked;
+  const history = promptPurpose === 'history';
+  $('historyPrompt').setAttribute('aria-pressed', String(history));
+  $('resumePrompt').setAttribute('aria-pressed', String(!history));
+  const key = promptPurpose + local;
+  const box = $('promptText');
+  box.value = promptDrafts.get(key) ?? starenvoyPrompt(assistantInfo, promptPurpose, local);
+  box.scrollTop = 0;
+  $('copyPrompt').disabled = !box.value.trim();
+  $('promptHint').textContent = (local
+    ? '本机连接免密，路径可能包含电脑用户名。发给网页 AI 时可取消勾选。'
+    : '已省略自动生成的本机路径。') +
+    (history ? '复制内容不含投递记录。' : '请在 AI 对话中另附脱敏简历。');
+  $('promptStatus').textContent = '';
+}
+function showAssistantPanel(prompts) {
+  $('promptPanel').hidden = !prompts;
+  $('connectionPanel').hidden = prompts;
+  $('showPrompts').setAttribute('aria-pressed', String(prompts));
+  $('showConnection').setAttribute('aria-pressed', String(!prompts));
+  $('aiHelp').scrollTop = 0;
+  if (prompts) renderPrompt();
+}
+$('showPrompts').onclick = () => showAssistantPanel(true);
+$('showConnection').onclick = () => showAssistantPanel(false);
+$('aiClose').onclick = () => $('aiHelp').close();
+$('historyPrompt').onclick = () => { promptPurpose = 'history'; renderPrompt(); };
+$('resumePrompt').onclick = () => { promptPurpose = 'resume'; renderPrompt(); };
+$('includePaths').onchange = renderPrompt;
+$('promptText').oninput = () => {
+  promptDrafts.set(promptPurpose + $('includePaths').checked, $('promptText').value);
+  $('copyPrompt').disabled = !$('promptText').value.trim();
+  $('promptStatus').textContent = '';
+};
+$('resetPrompt').onclick = () => {
+  promptDrafts.delete(promptPurpose + $('includePaths').checked);
+  renderPrompt();
+};
 $('assistant').onclick = async () => {
   const config = await send('ai_connection');
   if (!config) return;
+  assistantInfo = config;
+  showAssistantPanel(true);
   $('mcpConfig').value = JSON.stringify(config.connection, null, 2);
   $('dataPath').textContent = config.directory;
   $('aiData').open = false;
@@ -573,21 +617,27 @@ $('assistant').onclick = async () => {
 $('openData').onclick = async () => {
   try { await invoke('show_folder'); } catch (e) { $('aiStatus').textContent = String(e); }
 };
-$('copyMcp').onclick = async () => {
-  const box = $('mcpConfig');
+async function copyBox(box, status, success) {
+  const value = box.value;
+  if (!value.trim()) return;
   try {
-    await navigator.clipboard.writeText(box.value);
-    $('aiStatus').textContent = '已复制 MCP 配置';
+    await navigator.clipboard.writeText(value);
+    if (box.value === value) status.textContent = success;
   } catch {
+    if (box.value !== value) return;
     box.focus();
     box.select();
-    $('aiStatus').textContent = document.execCommand('copy')
-      ? '已复制 MCP 配置' : '已选中配置，请按 ⌘C 或 Ctrl+C 复制';
+    status.textContent = '已选中文字，请按 ⌘C 或 Ctrl+C 复制';
+    if (document.execCommand?.('copy')) status.textContent = success;
   }
-};
+}
+$('copyPrompt').onclick = () => copyBox($('promptText'), $('promptStatus'), '已复制，粘贴到你的 AI 对话即可');
+$('copyMcp').onclick = () => copyBox($('mcpConfig'), $('aiStatus'), '已复制 MCP 配置');
 $('addSkill').onclick = async () => {
   try {
-    $('aiStatus').textContent = '已安装到 ' + await invoke('install_skill');
+    const path = await invoke('install_skill');
+    $('aiStatus').textContent = '已安装到 ' + path;
+    assistantInfo.guide = path + (path.includes('\\') ? '\\' : '/') + 'SKILL.md';
   } catch (e) {
     $('aiStatus').textContent = String(e);
   }
