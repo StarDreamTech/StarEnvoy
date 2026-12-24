@@ -244,6 +244,84 @@ fn sales_roles_checked_before_python_but_sales_software_is_allowed() {
 }
 
 #[test]
+fn title_exclusions_skip_before_detail_and_python_without_using_contact_slots() {
+    let (_dir, store) = temp();
+    let mut opt = options();
+    let titles = [
+        "硬件开发工程师",
+        "AutOsAr AP车载软件开发工程师",
+        "售 前 工 程 师",
+        "Java -外包项目-英语读写",
+        "外包 JAVA Developer",
+        "AI 智能体开发工程师",
+    ];
+    let jobs = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| Job {
+            title: title.to_string(),
+            tags: "Python".into(),
+            ..job(&i.to_string())
+        })
+        .collect::<Vec<_>>();
+    assert!(jobs.iter().all(|j| j.excluded_role(&opt).is_none()));
+    opt.skip_hardware_roles = true;
+    opt.skip_autosar_roles = true;
+    opt.skip_presales_roles = true;
+    opt.skip_outsourced_java = true;
+    opt.max_contacts = 1;
+    let (result, stats, actions, matches, _) = simulate(
+        &store,
+        &opt,
+        MockPage {
+            jobs,
+            description: "FastAPI，协助售前工程师对接硬件开发与 AUTOSAR、Java 外包团队",
+            ..Default::default()
+        },
+    );
+    result.unwrap();
+    assert_eq!(stats.skipped, 5);
+    assert_eq!(stats.contacted, 1);
+    assert_eq!(matches[0].title, titles[5]);
+    assert_eq!(actions.iter().filter(|a| *a == "detail").count(), 1);
+    assert_eq!(actions.iter().filter(|a| *a == "contact").count(), 1);
+    assert_eq!(store.contacted().unwrap().0.len(), 1);
+}
+
+#[test]
+fn title_exclusions_are_independent_and_do_not_exclude_unrelated_development() {
+    let mut opt = Options {
+        skip_outsourced_java: true,
+        ..options()
+    };
+    let mut j = job("title");
+    j.title = "java后端（外包）".into();
+    assert_eq!(j.excluded_role(&opt), Some("跳过：Java 外包岗"));
+    for title in [
+        "Java 开发（非外包）",
+        "Java开发",
+        "JavaScript 全栈（外包）",
+        "Python 外包",
+        "售前工程师",
+    ] {
+        j.title = title.into();
+        assert!(j.excluded_role(&opt).is_none(), "{title}");
+    }
+    opt.skip_presales_roles = true;
+    opt.skip_hardware_roles = true;
+    opt.skip_autosar_roles = true;
+    for title in [
+        "Python 售前系统开发",
+        "智能硬件平台后端",
+        "车载数据采集工程师",
+        "Agent 全栈开发",
+    ] {
+        j.title = title.into();
+        assert!(j.excluded_role(&opt).is_none(), "{title}");
+    }
+}
+
+#[test]
 fn keywords_queries_and_url_encoding() {
     let mut o = Options {
         query: " C++ ".into(),
@@ -267,6 +345,9 @@ fn keywords_queries_and_url_encoding() {
             .contains("query=C%2B%2B&city=101210100")
     );
     assert_eq!(o.requirement_block_keywords, ["QA,QC", "OpenAI"]);
+    o.search_title_keywords = false;
+    assert_eq!(o.urls().unwrap().len(), 1);
+    assert_eq!(o.urls().unwrap()[0].0, "C++");
     let mut j = job("a");
     assert!(j.matches_title(&o));
     o.keyword_mode = "包含全部关键词".into();

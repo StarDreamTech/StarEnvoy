@@ -43,31 +43,56 @@ static SALES_TITLE: LazyLock<Regex> = LazyLock::new(|| {
 static SALES_DUTIES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:完成|达成|承担|负责)(?:公司下达的|个人|每月|月度|年度|团队|公司)?销售(?:任务|指标|业绩|目标)(?:[，。,、；！\s]|$)").unwrap()
 });
+static HARDWARE_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"硬件(?:开发|研发|设计|工程师|架构师)").unwrap());
+static PRESALES_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"售前(?:技术|支持|工程师|顾问|咨询|架构|方案|解决方案|经理|专家|岗|$|[（(【/·-])")
+        .unwrap()
+});
+static JAVA_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z])java(?:[^a-z]|$)").unwrap());
+static NOT_OUTSOURCED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:非|不(?:是|属(?:于)?|做)?|无|拒绝)外包").unwrap());
 
 impl Job {
     pub fn excluded_role(&self, opt: &Options) -> Option<&'static str> {
-        if opt.skip_kids_coding_teachers && self.kids_coding_teacher() {
+        // Check the role itself before a matching skill can qualify the job.
+        let title = self.title.replace(char::is_whitespace, "");
+        if opt.skip_hardware_roles && HARDWARE_TITLE.is_match(&title) {
+            return Some("跳过：硬件开发岗");
+        }
+        if opt.skip_autosar_roles && title.to_ascii_lowercase().contains("autosar") {
+            return Some("跳过：AUTOSAR 岗");
+        }
+        if opt.skip_presales_roles && PRESALES_TITLE.is_match(&title) {
+            return Some("跳过：售前岗");
+        }
+        if opt.skip_outsourced_java
+            && title.contains("外包")
+            && JAVA_TITLE.is_match(&self.title)
+            && !NOT_OUTSOURCED.is_match(&title)
+        {
+            return Some("跳过：Java 外包岗");
+        }
+        if opt.skip_kids_coding_teachers && self.kids_coding_teacher(&title) {
             return Some(SKIP_KIDS_CODING);
         }
-        if opt.skip_sales_roles {
-            let title = self.title.replace(char::is_whitespace, "");
-            if (SALES_TITLE.is_match(&title)
+        if opt.skip_sales_roles
+            && ((SALES_TITLE.is_match(&title)
                 && (!SOFTWARE_ROLE.is_match(&title)
                     || title.contains("销售工程师")
                     || title.ends_with("销售")))
                 || (!SOFTWARE_ROLE.is_match(&title)
-                    && SALES_DUTIES.is_match(&self.detail.description))
-            {
-                return Some("跳过：销售岗");
-            }
+                    && SALES_DUTIES.is_match(&self.detail.description)))
+        {
+            return Some("跳过：销售岗");
         }
         None
     }
 
-    fn kids_coding_teacher(&self) -> bool {
-        let title = self.title.replace(char::is_whitespace, "");
-        let teacher = TEACHER.is_match(&title);
-        if SOFTWARE_ROLE.is_match(&title)
+    fn kids_coding_teacher(&self, title: &str) -> bool {
+        let teacher = TEACHER.is_match(title);
+        if SOFTWARE_ROLE.is_match(title)
             && !["老师", "讲师", "教师", "教练", "助教"]
                 .iter()
                 .any(|role| title.ends_with(role))
@@ -79,7 +104,7 @@ impl Job {
                 || ((CHILDREN.is_match(text) || title.contains("初中") || title.contains("高中"))
                     && CODING.is_match(text))
         };
-        if teacher && course(&title) {
+        if teacher && course(title) {
             return true;
         }
         let description = &self.detail.description;

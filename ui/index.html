@@ -138,6 +138,9 @@
               rows="3"
               placeholder="例如 Python，全栈开发"
             ></textarea>
+            <label class="check">
+              <input type="checkbox" name="search_title_keywords" />将岗位名关键词加入搜索
+            </label>
             <p id="keywordNote"></p>
           </div>
           <div>
@@ -203,6 +206,16 @@
           <div>
             <label>我的最高学历<select name="educations" aria-describedby="educationHint"></select></label>
             <p id="educationHint"></p>
+          </div>
+          <div role="group" aria-labelledby="roleLabel">
+            <div id="roleLabel">按岗位名排除</div>
+            <div class="row roleChoices">
+              <label class="check"><input type="checkbox" name="skip_hardware_roles" />硬件开发</label>
+              <label class="check"><input type="checkbox" name="skip_autosar_roles" />AUTOSAR</label>
+              <label class="check"><input type="checkbox" name="skip_presales_roles" />售前</label>
+              <label class="check"><input type="checkbox" name="skip_outsourced_java" />Java 外包</label>
+            </div>
+            <p>只看岗位名，勾选后即使提到 Python 也跳过。</p>
           </div>
         </fieldset>
         <fieldset>
@@ -337,7 +350,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.6.1</small>
+        ><small>v2.6.2</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">

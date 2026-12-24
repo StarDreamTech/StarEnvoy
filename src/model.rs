@@ -49,6 +49,7 @@ pub struct Options {
     pub city: String,
     pub query: String,
     pub title_keywords: Vec<String>,
+    pub search_title_keywords: bool,
     pub keyword_mode: String,
     pub salary_mode: String,
     pub salary_k: u16,
@@ -59,6 +60,10 @@ pub struct Options {
     pub skip_headhunters: bool,
     pub skip_kids_coding_teachers: bool,
     pub skip_sales_roles: bool,
+    pub skip_hardware_roles: bool,
+    pub skip_autosar_roles: bool,
+    pub skip_presales_roles: bool,
+    pub skip_outsourced_java: bool,
     pub hr_activity_mode: String,
     pub requirement_block_keywords: Vec<String>,
     pub allow_python_alternatives: bool,
@@ -77,6 +82,7 @@ impl Default for Options {
             city: "杭州".into(),
             query: "Python".into(),
             title_keywords: vec!["全栈".into(), "Python".into(), "Python后端".into()],
+            search_title_keywords: true,
             keyword_mode: "包含任一关键词".into(),
             salary_mode: "最低薪资不低于".into(),
             salary_k: 12,
@@ -87,6 +93,10 @@ impl Default for Options {
             skip_headhunters: true,
             skip_kids_coding_teachers: true,
             skip_sales_roles: false,
+            skip_hardware_roles: false,
+            skip_autosar_roles: false,
+            skip_presales_roles: false,
+            skip_outsourced_java: false,
             hr_activity_mode: "仅最近活跃".into(),
             requirement_block_keywords: vec![],
             allow_python_alternatives: true,
@@ -288,10 +298,15 @@ impl Options {
     }
     pub fn urls(&self) -> Result<Vec<(String, Url)>> {
         self.validate()?;
+        let titles = if self.search_title_keywords {
+            self.title_keywords.as_slice()
+        } else {
+            &[]
+        };
         let queries = unique(
             self.query
                 .split([',', '，', '\n'])
-                .chain(self.title_keywords.iter().map(String::as_str)),
+                .chain(titles.iter().map(String::as_str)),
         );
         let mut out = vec![];
         for query in queries {

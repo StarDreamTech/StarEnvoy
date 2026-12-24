@@ -64,7 +64,9 @@ function setState(title, detail, error = false) {
 }
 function searchPlan() {
   const words = new Map();
-  for (const value of [field('query').value, field('title_keywords').value]) {
+  const inputs = [field('query').value];
+  if (field('search_title_keywords').checked) inputs.push(field('title_keywords').value);
+  for (const value of inputs) {
     for (const part of value.split(/[,，\n]/)) {
       const word = part.trim();
       const key = word.toLowerCase();
@@ -124,7 +126,9 @@ function sync() {
   $('install').hidden = !personal;
   $('login').hidden = personal;
   const plan = searchPlan();
-  $('keywordNote').textContent = '用逗号或换行分隔。岗位名关键词也会搜索，共 ' + plan.length + ' 个词。';
+  $('keywordNote').textContent = '用逗号或换行分隔。' +
+    (field('search_title_keywords').checked ? '合并去重后' : '岗位名仅用于筛选，') +
+    '共搜索 ' + plan.length + ' 个词。';
   $('keywordNote').title = plan.join(' → ');
   const exclusions = field('requirement_block_keywords').value;
   $('blockNote').textContent = field('skip_sales_roles').checked && exclusions.split(/\r?\n/).some((s) => s.trim() === '销售')
@@ -180,7 +184,7 @@ function updated(event) {
     switchTab('filters');
   }
   sync();
-  if (['city', 'query', 'title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
+  if (['city', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
   if (!loginRequired && !failure) readyState();
   clearTimeout(saveTimer);
   dirty = true;

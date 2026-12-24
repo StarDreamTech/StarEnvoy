@@ -1,6 +1,6 @@
 [package]
 name = "starenvoy"
-version = "2.6.1"
+version = "2.6.2"
 repository = "https://github.com/StarDreamTech/StarEnvoy"
 edition = "2024"
 rust-version = "1.90"

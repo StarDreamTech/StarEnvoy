@@ -391,7 +391,8 @@ fieldset h2 {
   border-bottom: 1px solid #edf0f3;
   padding-bottom: 15px;
 }
-label {
+label,
+#roleLabel {
   color: #384f63;
   font-size: 13px;
   font-weight: 500;
@@ -453,6 +454,7 @@ textarea {
   line-height: 1.6;
 }
 label + textarea,
+textarea + .check,
 .line + textarea,
 label + .row,
 label > .unit,
@@ -467,6 +469,10 @@ label > input[type='text'] {
 }
 .row.target {
   grid-template-columns: 0.85fr 1.15fr;
+}
+.roleChoices {
+  margin-top: 8px;
+  row-gap: 8px;
 }
 .line {
   justify-content: space-between;

@@ -101,6 +101,33 @@ fn preview_apply_preserves_unrelated_fields_and_detects_competing_writers() {
 }
 
 #[test]
+fn title_exclusions_and_query_only_search_round_trip_without_rewriting_titles() {
+    let temp = fixture();
+    let dir = temp.path();
+    let current = cli(dir, &["config", "get"], Value::Null);
+    assert_eq!(current["filters"]["search_title_keywords"], true);
+    assert_eq!(current["filters"]["skip_outsourced_java"], false);
+    let patch = json!({"query":"AI开发，FastAPI，fastapi","search_title_keywords":false,
+        "skip_hardware_roles":true,"skip_autosar_roles":true,
+        "skip_presales_roles":true,"skip_outsourced_java":true});
+    let preview = cli(dir, &["config", "preview", "-"], json!({"patch":patch}));
+    assert_eq!(preview["search_order"], json!(["AI开发", "FastAPI"]));
+    assert_eq!(
+        preview["filters"]["title_keywords"],
+        current["filters"]["title_keywords"]
+    );
+    assert_eq!(preview["changes"].as_object().unwrap().len(), 6);
+    cli(
+        dir,
+        &["config", "apply", "-"],
+        json!({"patch":patch,"preview_id":preview["preview_id"]}),
+    );
+    let read = cli(dir, &["config", "get"], Value::Null);
+    assert_eq!(read["filters"], preview["filters"]);
+    assert_eq!(read["search_order"], preview["search_order"]);
+}
+
+#[test]
 fn invalid_fields_cannot_silently_change_settings() {
     let temp = fixture();
     let dir = temp.path();
