@@ -245,3 +245,71 @@ fn legacy_history_is_available_without_new_runs_or_recruiter_details() {
     assert!(!run(dir, &["data", "summary"], "").status.success());
     assert!(!dir.join("runs").exists());
 }
+
+#[test]
+fn boss_native_filters_round_trip_and_validate_via_cli() {
+    let temp = fixture();
+    let dir = temp.path();
+    let current = cli(dir, &["config", "get"], Value::Null);
+    assert_eq!(current["filters"]["use_boss_filters"], true);
+    assert_eq!(current["filters"]["boss_salary"], "自动");
+    assert_eq!(current["filters"]["job_type"], "不限");
+    assert_eq!(current["filters"]["company_scales"], json!([]));
+
+    let patch = json!({
+        "job_type": "全职",
+        "boss_salary": "10-20K",
+        "company_scales": ["1000-9999人", "100-499人"]
+    });
+    let preview = cli(dir, &["config", "preview", "-"], json!({"patch":patch}));
+    assert_eq!(
+        preview["filters"]["company_scales"],
+        json!(["100-499人", "1000-9999人"])
+    );
+    assert!(
+        preview["boss_filters"]
+            .as_str()
+            .unwrap()
+            .contains("求职类型=全职")
+    );
+    assert!(
+        preview["boss_filters"]
+            .as_str()
+            .unwrap()
+            .contains("薪资=10-20K")
+    );
+    cli(
+        dir,
+        &["config", "apply", "-"],
+        json!({"patch":patch,"preview_id":preview["preview_id"]}),
+    );
+
+    // Clearing company_scales with an empty array works.
+    let clear = json!({"company_scales": [], "use_boss_filters": false});
+    let p2 = cli(dir, &["config", "preview", "-"], json!({"patch":clear}));
+    cli(
+        dir,
+        &["config", "apply", "-"],
+        json!({"patch":clear,"preview_id":p2["preview_id"]}),
+    );
+    let read = cli(dir, &["config", "get"], Value::Null);
+    assert_eq!(read["filters"]["company_scales"], json!([]));
+    assert_eq!(read["filters"]["use_boss_filters"], false);
+
+    for bad in [
+        json!({"job_type": "实习"}),
+        json!({"boss_salary": "15-25K"}),
+        json!({"company_scales": ["50-100人"]}),
+    ] {
+        assert!(
+            !run(
+                dir,
+                &["config", "preview", "-"],
+                &json!({"patch":bad}).to_string()
+            )
+            .status
+            .success(),
+            "{bad}"
+        );
+    }
+}

@@ -51,9 +51,21 @@ function jobPage(req) {
     return ok('redirect');
   }
   const params = new URLSearchParams(location.search);
+  const filterKeys = ['jobType', 'salary', 'experience', 'degree', 'scale'];
+  const normFilter = (v) =>
+    v && v !== '0'
+      ? String(v)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .sort()
+          .join(',')
+      : '';
   if (
     req.search &&
-    (params.get('query') !== req.search.query || params.get('city') !== req.search.city)
+    (params.get('query') !== req.search.query ||
+      params.get('city') !== req.search.city ||
+      filterKeys.some((k) => normFilter(params.get(k)) !== normFilter(req.search[k])))
   ) {
     if (opening) return ok('mismatch');
     return { error: '浏览器的搜索条件已更改，任务已停止' };

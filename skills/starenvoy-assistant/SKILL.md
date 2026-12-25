@@ -31,6 +31,7 @@ description: 使用星使 StarEnvoy 的本机 MCP 或 CLI，按求职意向填�
 
 - “只要能开到 10K”用最高月薪不低于 10，8–12K 和 12–20K 都可以。“起薪至少 10K”用最低薪资不低于。“报价必须包含 10K”用薪资范围包含。“最高到 23K 就跳过”设 salary_max_enabled 为 true、salary_max 为 23。不限月薪会忽略排除线。
 - “我是本科”用 educations 为 ["本科"]，接受本科及以下和学历不限。experiences 同样只填一个档位。不限表示不限制，经验不限表示仅接受无经验要求。
+- 2.7.0 起默认开启 BOSS 页面原生预筛（use_boss_filters 为 true）：自动将经验上限、学历上限映射为 BOSS 多选参数，支持求职类型（job_type：不限 / 全职 / 兼职）和公司规模多选（company_scales，空数组表示不限）。薪资预筛 boss_salary 默认“自动”，仅在单一 BOSS 档位能无损覆盖目标时才前置勾选，避免漏掉跨档高薪岗；用户若明确想限定 BOSS 的 10-20K、20-50K 等档位，也可单独设置 boss_salary，星使本地仍按精确 K 数复核。预览与读取返回 boss_filters 摘要。
 - 搜索词 query 用逗号分隔。标题关键词默认还会独立搜索，空数组取消标题限制。2.6.2 起可将 search_title_keywords 设为 false 只搜索指定词，保留原来的标题筛选。任一模式的 Python 放宽可能保留提到 FastAPI 的岗位。全部模式仍须标题包含每个词。
 - 2.6.2 起可按岗位名分别排除硬件开发、AUTOSAR、售前、Java 外包，对应 skip_hardware_roles、skip_autosar_roles、skip_presales_roles、skip_outsourced_java。它们优先于 Python 放宽。只排除 Java 外包时不要把 Java 或外包分别加入全文排除词。先查 schema 确认本机支持。
 - 常用浏览器模式下，先在星使打开扩展文件夹，在 Chrome 扩展管理中加载该目录，登录 BOSS。专用浏览器模式可直接从星使登录。遇到登录或安全验证，请用户在浏览器完成。

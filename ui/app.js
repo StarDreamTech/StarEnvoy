@@ -43,11 +43,13 @@ function element(tag, text) {
   return node;
 }
 function options() {
-  const data = { personal_browser: $('personal').checked };
+  const data = { personal_browser: $('personal').checked, company_scales: [] };
   for (const el of form.querySelectorAll('[name]')) {
     const k = el.name;
     if (k === 'experiences' || k === 'educations') {
       data[k] = [el.value];
+    } else if (k === 'company_scales') {
+      if (el.checked) data[k].push(el.value);
     } else if (el.type === 'radio') {
       if (el.checked) data[k] = el.value;
     } else if (el.type === 'checkbox') data[k] = el.checked;
@@ -84,11 +86,15 @@ async function previewSalary() {
   target.disabled = enabled.disabled = mode === '不限';
   ceiling.disabled = enabled.disabled || !enabled.checked;
   const box = $('salaryPreview');
+  const useBoss = field('use_boss_filters').checked;
+  const bossSalary = field('boss_salary').value || '自动';
   const values = {
     salary_mode: mode,
     salary_k: target.disabled ? 0 : Number(target.value),
     salary_max_enabled: !ceiling.disabled,
     salary_max: ceiling.disabled ? 0 : Number(ceiling.value),
+    use_boss_filters: useBoss,
+    boss_salary: bossSalary,
   };
   ceiling.setCustomValidity(!ceiling.disabled && ceiling.value && values.salary_max <= values.salary_k
     ? '排除上限必须高于目标月薪' : '');
@@ -107,6 +113,11 @@ async function previewSalary() {
     const preview = await invoke('preview_salary', { options: values });
     if (key !== lastSalary) return;
     box.append(element('div', preview.summary));
+    if (preview.boss_filter) {
+      const pre = element('div', preview.boss_filter);
+      pre.className = 'bossNote';
+      box.append(pre);
+    }
     for (const [label, samples] of [['通过', preview.pass], ['跳过', preview.skip]]) {
       if (!samples.length) continue;
       const row = element('div');
@@ -152,6 +163,26 @@ function sync() {
   $('educationHint').textContent = edu === '不限' ? '不按学历筛选。'
     : edu === '本科' ? '保留本科及以下、学历不限，跳过硕士和博士。'
     : '保留' + edu + (edu === '初中及以下' ? '' : '及以下') + '、学历不限的岗位。';
+  const useBoss = field('use_boss_filters').checked;
+  field('job_type').disabled = field('boss_salary').disabled = !useBoss;
+  const activeBoss = [];
+  if (useBoss) {
+    if (field('job_type').value && field('job_type').value !== '不限')
+      activeBoss.push('求职类型：' + field('job_type').value);
+    if (exp && exp !== '不限' && exp !== '10年以上')
+      activeBoss.push(exp === '经验不限' ? '经验不限' : '经验≤' + exp);
+    if (edu && edu !== '不限' && edu !== '博士')
+      activeBoss.push('学历≤' + edu);
+    const pickedScales = [...form.querySelectorAll('input[name="company_scales"]:checked')].map((el) => el.value);
+    const totalScales = form.querySelectorAll('input[name="company_scales"]').length;
+    if (pickedScales.length && pickedScales.length < totalScales)
+      activeBoss.push('规模 ' + pickedScales.length + ' 项');
+  }
+  $('bossFilterHint').textContent = !useBoss
+    ? '已关闭页面预筛，仅读取未过滤列表并按网页文本判断（公司规模仍做本地兜底）。'
+    : activeBoss.length
+      ? '搜索时同步勾选 BOSS 筛选栏（' + activeBoss.join('、') + '，薪资见上方提示），本地规则继续精确复核。'
+      : '当前经验、学历、类型和规模均不限；薪资档位按上方规则决定是否预筛。';
   $('activeHint').textContent = {
     '仅最近活跃': '跳过半年活跃和较久活跃，未标明的保留。',
     '跳过较久活跃': '保留最近活跃、半年活跃和未标明的岗位。',
@@ -184,7 +215,11 @@ function updated(event) {
     switchTab('filters');
   }
   sync();
-  if (['city', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact'].includes(event.target.name)) failure = null;
+  if ([
+    'city', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact',
+    'use_boss_filters', 'boss_salary', 'job_type', 'company_scales',
+    'experiences', 'educations', 'salary_mode', 'salary_k', 'salary_max_enabled', 'salary_max',
+  ].includes(event.target.name)) failure = null;
   if (!loginRequired && !failure) readyState();
   clearTimeout(saveTimer);
   dirty = true;
@@ -708,6 +743,26 @@ function populate(data) {
   revision = data.revision;
   dirty = false;
   $('reloadSettings').hidden = true;
+  if (!ready) {
+    for (const name of data.job_types || ['不限', '全职', '兼职']) {
+      field('job_type').add(new Option(name, name));
+    }
+    for (const name of data.boss_salaries || ['自动', '不限', '3K以下', '3-5K', '5-10K', '10-20K', '20-50K', '50K以上']) {
+      field('boss_salary').add(new Option(name === '自动' ? '自动（无损匹配）' : name, name));
+    }
+    const box = $('scaleChoices');
+    box.replaceChildren();
+    for (const name of data.scales || []) {
+      const label = element('label');
+      label.className = 'check';
+      const input = element('input');
+      input.type = 'checkbox';
+      input.name = 'company_scales';
+      input.value = name;
+      label.append(input, document.createTextNode(name));
+      box.append(label);
+    }
+  }
   for (const [k, v] of Object.entries(data.options)) {
     if (k === 'experiences' || k === 'educations') {
       if (!ready) for (const name of data[k]) {
@@ -715,8 +770,14 @@ function populate(data) {
         field(k).add(new Option(label, name));
       }
       field(k).value = v[0] || '不限';
-    }
-    else if (typeof v === 'boolean') field(k).checked = v;
+    } else if (k === 'company_scales') {
+      const selected = new Set(Array.isArray(v) ? v : []);
+      for (const el of form.querySelectorAll('input[name="company_scales"]')) {
+        el.checked = selected.has(el.value);
+      }
+    } else if (!field(k)) {
+      continue;
+    } else if (typeof v === 'boolean') field(k).checked = v;
     else field(k).value = Array.isArray(v) ? v.join('\n') : v;
   }
   sync();

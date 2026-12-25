@@ -392,7 +392,8 @@ fieldset h2 {
   padding-bottom: 15px;
 }
 label,
-#roleLabel {
+#roleLabel,
+#scaleLabel {
   color: #384f63;
   font-size: 13px;
   font-weight: 500;
@@ -470,9 +471,25 @@ label > input[type='text'] {
 .row.target {
   grid-template-columns: 0.85fr 1.15fr;
 }
-.roleChoices {
+.roleChoices,
+.scaleChoices {
   margin-top: 8px;
   row-gap: 8px;
+}
+.bossFilterBox {
+  background: #f6f9fb;
+  border: 1px solid #e5ecf1;
+  border-radius: 10px;
+  padding: 13px 14px;
+}
+.bossSelects {
+  margin-top: 10px;
+}
+.scaleGroup {
+  margin-top: 12px;
+}
+#salaryPreview .bossNote {
+  color: #276862;
 }
 .line {
   justify-content: space-between;

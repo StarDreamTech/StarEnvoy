@@ -193,9 +193,15 @@ impl Personal {
         tmp.persist(dir.join("pending"))?;
         // Keep the named file guard alive until authorized, stopped or timed out.
         let pending = tempfile::TempPath::try_from_path(dir.join("pending"))?;
+        let filters: serde_json::Map<String, Value> = opt
+            .boss_filter_params()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), Value::String(v)))
+            .collect();
         let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
             "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
             "city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
+            "filters":filters,
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
         emit(Event::Pairing);
         let start = Instant::now();
@@ -445,6 +451,13 @@ mod tests {
                 assert_eq!(cmd["queries"], json!(["Python", "全栈", "Python后端"]));
                 assert_eq!(cmd["contacts"], 0);
                 assert_eq!(cmd["desktopStart"], true);
+                assert_eq!(
+                    cmd["filters"],
+                    json!({
+                        "experience": "101,108,102,103,104",
+                        "degree": "209,208,206,202,203"
+                    })
+                );
             } else {
                 assert!(connect(dir.path()).is_err());
             }

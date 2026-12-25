@@ -199,13 +199,30 @@
             </div>
             <div id="salaryPreview" aria-live="polite" aria-atomic="true"></div>
           </div>
-          <div>
-            <label>我的工作经验<select name="experiences" aria-describedby="experienceHint"></select></label>
-            <p id="experienceHint"></p>
+          <div class="row">
+            <div>
+              <label>我的工作经验<select name="experiences" aria-describedby="experienceHint"></select></label>
+              <p id="experienceHint"></p>
+            </div>
+            <div>
+              <label>我的最高学历<select name="educations" aria-describedby="educationHint"></select></label>
+              <p id="educationHint"></p>
+            </div>
           </div>
-          <div>
-            <label>我的最高学历<select name="educations" aria-describedby="educationHint"></select></label>
-            <p id="educationHint"></p>
+          <div class="bossFilterBox">
+            <label class="line">
+              <span>联动 BOSS 页面筛选栏</span>
+              <span class="toggle"><input type="checkbox" name="use_boss_filters" /><span></span></span>
+            </label>
+            <div class="row bossSelects">
+              <label>求职类型<select name="job_type"></select></label>
+              <label>BOSS 薪资档位<select name="boss_salary"></select></label>
+            </div>
+            <div role="group" aria-labelledby="scaleLabel" class="scaleGroup">
+              <div id="scaleLabel">公司规模 <small>多选，不选则不限</small></div>
+              <div id="scaleChoices" class="row scaleChoices"></div>
+            </div>
+            <p id="bossFilterHint"></p>
           </div>
           <div role="group" aria-labelledby="roleLabel">
             <div id="roleLabel">按岗位名排除</div>
@@ -350,7 +367,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.6.2</small>
+        ><small>v2.7.0</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">

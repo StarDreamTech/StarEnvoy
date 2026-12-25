@@ -4,6 +4,31 @@ importScripts('page.js');
 
 const site = 'https://www.zhipin.com';
 const host = 'com.stardreamfly.starenvoy';
+const filterRules = {
+  jobType: new Set(['1901', '1903']),
+  salary: new Set(['402', '403', '404', '405', '406', '407']),
+  experience: new Set(['101', '108', '102', '103', '104', '105', '106', '107']),
+  degree: new Set(['209', '208', '206', '202', '203', '204', '205']),
+  scale: new Set(['301', '302', '303', '304', '305', '306']),
+};
+const singleFilters = new Set(['jobType', 'salary']);
+const filterKeys = Object.keys(filterRules);
+const normFilter = (v) =>
+  v && v !== '0'
+    ? String(v).split(',').map((s) => s.trim()).filter(Boolean).sort().join(',')
+    : '';
+function validFilters(filters) {
+  if (filters === undefined) return true;
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters)) return false;
+  for (const [key, value] of Object.entries(filters)) {
+    const allowed = filterRules[key];
+    if (!allowed || typeof value !== 'string' || !value) return false;
+    const parts = value.split(',');
+    if (singleFilters.has(key) && parts.length !== 1) return false;
+    if (new Set(parts).size !== parts.length || !parts.every((p) => allowed.has(p))) return false;
+  }
+  return true;
+}
 let session;
 
 // A native messaging port keeps the MV3 worker available while Chrome runs.
@@ -105,6 +130,7 @@ async function preview(s, msg) {
   else if (![1, 2, 3].includes(msg.passes ?? 1) ||
            (!msg.contacts && (msg.passes ?? 1) !== 1)) invalid = '搜索轮数';
   else if (!Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) invalid = '沟通间隔';
+  else if (!validFilters(msg.filters)) invalid = '页面筛选';
   if (invalid) return end(s, '任务的' + invalid + '无效，请检查桌面端设置后重新开始。');
   clearTimeout(s.timeout);
   if (s.checking) return end(s, '收到重复的任务预览，已断开。');
@@ -172,8 +198,10 @@ function inspect(tab) {
 }
 
 function matches(params, search) {
-  return params instanceof URLSearchParams && params.get('query') === search.query &&
-    params.get('city') === search.city;
+  return params instanceof URLSearchParams &&
+    params.get('query') === search.query &&
+    params.get('city') === search.city &&
+    filterKeys.every((k) => normFilter(params.get(k)) === normFilter(search[k]));
 }
 
 function mismatchReason(tab, params, search) {
@@ -184,7 +212,8 @@ function mismatchReason(tab, params, search) {
   if (params === 'home') return '任务页已离开 BOSS 搜索页';
   if (!params.get('query') || !params.get('city')) return '搜索页地址缺少搜索词或城市';
   if (params.get('city') !== search.city) return '搜索城市已更改';
-  return '搜索词已更改';
+  if (params.get('query') !== search.query) return '搜索词已更改';
+  return '页面筛选条件已更改';
 }
 
 const steps = {
@@ -210,7 +239,8 @@ async function inspectTask(s, action) {
     // by the desktop's separate list-loading loop.
     const transient = params === 'loading' || (params instanceof URLSearchParams &&
       (!params.get('city') || params.get('city') === s.search.city) &&
-      (!params.get('query') || params.get('query') === s.search.query));
+      (!params.get('query') || params.get('query') === s.search.query) &&
+      filterKeys.every((k) => !params.get(k) || normFilter(params.get(k)) === normFilter(s.search[k])));
     if (!transient || action === 'contact' || attempt >= 15 || Date.now() >= deadline) {
       throw Error(steps[action] + '时' + mismatchReason(tab, params, s.search) + '，已停止操作。');
     }
@@ -226,7 +256,7 @@ async function search(s, index = s.index) {
   s.index = index + 1;
   const query = queries[index % queries.length];
   const url = new URL('/web/geek/jobs', site);
-  const next = { query, city: s.task.city };
+  const next = { query, city: s.task.city, ...(s.task.filters ?? {}) };
   url.search = new URLSearchParams({ ...next, industry: '', position: '' });
   if (!s.tabId) {
     const tab = await chrome.tabs.create({ url: url.href, active: true });

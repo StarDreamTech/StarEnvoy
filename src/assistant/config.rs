@@ -1,5 +1,5 @@
 use crate::{
-    model::{CITIES, EDU, EXP, Options},
+    model::{BOSS_SALARIES, CITIES, EDU, EXP, JOB_TYPES, Options, SCALES},
     store::Store,
 };
 use anyhow::{Context, Result, ensure};
@@ -29,6 +29,9 @@ fn choices(description: &str, labels: &[&str]) -> Value {
 fn level(description: &str, labels: &[&str]) -> Value {
     json!({"type":"array","description":description,"items":choices("请选择一个档位", labels),"minItems":1,"maxItems":1})
 }
+fn multi_choices(description: &str, labels: &[&str]) -> Value {
+    json!({"type":"array","description":description,"items":choices("可选档位", labels),"minItems":0,"maxItems":labels.len()})
+}
 fn words(description: &str) -> Value {
     json!({"type":"array","description":description,"items":{"type":"string","minLength":1}})
 }
@@ -51,6 +54,10 @@ pub fn schema() -> Value {
         "salary_k":number("目标月薪，单位 K",200),
         "salary_max_enabled":toggle("启用最高月薪排除线"),
         "salary_max":number("最高月薪达到该值就跳过，需高于目标，单位 K",200),
+        "use_boss_filters":toggle("联动 BOSS 搜索页原生筛选栏（求职类型、薪资档位、经验、学历、公司规模），同时保留星使本地文本精筛"),
+        "boss_salary":choices("BOSS 页面薪资预筛档位。自动表示仅在单一档位能无损覆盖目标时才勾选，避免漏掉高薪岗", &BOSS_SALARIES.iter().map(|p| p.0).collect::<Vec<_>>()),
+        "job_type":choices("BOSS 页面求职类型预筛", &JOB_TYPES.iter().map(|p| p.0).collect::<Vec<_>>()),
+        "company_scales":multi_choices("BOSS 页面公司规模多选预筛，空数组表示不限", &SCALES.iter().map(|p| p.0).collect::<Vec<_>>()),
         "experiences":level("本人经验档位。经验不限仅接受无经验要求，不限表示不过滤", EXP),
         "educations":level("本人最高学历，接受该档及以下或学历不限", EDU),
         "skip_headhunters":toggle("跳过猎头"),
@@ -87,7 +94,9 @@ fn check_field(key: &str, value: &Value, spec: &Value) -> Result<()> {
         }),
         Some("array") => value.as_array().is_some_and(|items| {
             if let Some(values) = spec["items"]["enum"].as_array() {
-                items.len() == 1 && values.contains(&items[0])
+                let min = spec["minItems"].as_u64().unwrap_or(0) as usize;
+                let max = spec["maxItems"].as_u64().unwrap_or(u64::MAX) as usize;
+                (min..=max).contains(&items.len()) && items.iter().all(|v| values.contains(v))
             } else {
                 items.iter().all(|v| {
                     v.as_str()
@@ -159,7 +168,12 @@ fn visible(opt: &Options) -> Value {
 }
 
 fn describe(opt: &Options) -> Value {
-    let mut result = json!({"filters":visible(opt),"auto_contact":opt.auto_contact,"personal_browser":opt.personal_browser});
+    let mut result = json!({
+        "filters":visible(opt),
+        "boss_filters":opt.boss_filter_summary(),
+        "auto_contact":opt.auto_contact,
+        "personal_browser":opt.personal_browser
+    });
     match opt.urls() {
         Ok(plan) => {
             result["search_order"] = json!(plan.into_iter().map(|(q, _)| q).collect::<Vec<_>>());

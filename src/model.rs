@@ -37,6 +37,25 @@ pub const EDU: &[&str] = &[
     "硕士",
     "博士",
 ];
+pub const JOB_TYPES: &[(&str, &str)] = &[("不限", ""), ("全职", "1901"), ("兼职", "1903")];
+pub const BOSS_SALARIES: &[(&str, &str)] = &[
+    ("自动", ""),
+    ("不限", ""),
+    ("3K以下", "402"),
+    ("3-5K", "403"),
+    ("5-10K", "404"),
+    ("10-20K", "405"),
+    ("20-50K", "406"),
+    ("50K以上", "407"),
+];
+pub const SCALES: &[(&str, &str)] = &[
+    ("0-20人", "301"),
+    ("20-99人", "302"),
+    ("100-499人", "303"),
+    ("500-999人", "304"),
+    ("1000-9999人", "305"),
+    ("10000人以上", "306"),
+];
 pub const NEW: &str = "已发起沟通";
 pub const OLD: &str = "此前已沟通";
 pub const LIMIT: &str = "未沟通（今日沟通已达上限）";
@@ -55,6 +74,10 @@ pub struct Options {
     pub salary_k: u16,
     pub salary_max_enabled: bool,
     pub salary_max: u16,
+    pub use_boss_filters: bool,
+    pub boss_salary: String,
+    pub job_type: String,
+    pub company_scales: Vec<String>,
     pub experiences: Vec<String>,
     pub educations: Vec<String>,
     pub skip_headhunters: bool,
@@ -88,6 +111,10 @@ impl Default for Options {
             salary_k: 12,
             salary_max_enabled: false,
             salary_max: 20,
+            use_boss_filters: true,
+            boss_salary: "自动".into(),
+            job_type: "不限".into(),
+            company_scales: vec![],
             experiences: vec!["1-3年".into()],
             educations: vec!["本科".into()],
             skip_headhunters: true,
@@ -140,6 +167,18 @@ impl Options {
 
     pub fn normalize(&mut self) {
         self.normalize_limits();
+        if self
+            .company_scales
+            .iter()
+            .all(|s| SCALES.iter().any(|(name, _)| name == s))
+        {
+            self.company_scales = SCALES
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| self.company_scales.iter().any(|s| s == name))
+                .map(str::to_owned)
+                .collect();
+        }
         self.query = self.query.trim().to_owned();
         self.title_keywords = unique(
             self.title_keywords
@@ -179,6 +218,22 @@ impl Options {
             self.experiences.iter().all(|s| EXP.contains(&s.as_str()))
                 && self.educations.iter().all(|s| EDU.contains(&s.as_str())),
             "经验或学历选项无效"
+        );
+        ensure!(
+            JOB_TYPES.iter().any(|(name, _)| *name == self.job_type),
+            "求职类型选项无效"
+        );
+        ensure!(
+            BOSS_SALARIES
+                .iter()
+                .any(|(name, _)| *name == self.boss_salary),
+            "BOSS 薪资预筛选项无效"
+        );
+        ensure!(
+            self.company_scales
+                .iter()
+                .all(|s| SCALES.iter().any(|(name, _)| name == s)),
+            "公司规模选项无效"
         );
         ensure!(
             (1..=1000).contains(&self.max_results) && (1..=100).contains(&self.max_scrolls),
@@ -245,10 +300,198 @@ impl Options {
         }
     }
 
+    pub fn boss_salary_bucket(&self) -> Option<(&'static str, &'static str)> {
+        if !self.use_boss_filters {
+            return None;
+        }
+        if self.boss_salary != "自动" {
+            return BOSS_SALARIES
+                .iter()
+                .copied()
+                .find(|(name, code)| *name == self.boss_salary && !code.is_empty());
+        }
+        let t = self.salary_k;
+        let m = self.salary_max;
+        match self.salary_mode.as_str() {
+            "不限" => None,
+            "薪资范围包含" => match t {
+                1..=2 => Some(("3K以下", "402")),
+                4 => Some(("3-5K", "403")),
+                6..=9 => Some(("5-10K", "404")),
+                11..=19 => Some(("10-20K", "405")),
+                21..=49 => Some(("20-50K", "406")),
+                51..=200 => Some(("50K以上", "407")),
+                _ => None,
+            },
+            "最低薪资不低于" => {
+                if t >= 50 {
+                    Some(("50K以上", "407"))
+                } else if !self.salary_max_enabled {
+                    None
+                } else if m <= 3 {
+                    Some(("3K以下", "402"))
+                } else if t >= 3 && m <= 5 {
+                    Some(("3-5K", "403"))
+                } else if t >= 5 && m <= 10 {
+                    Some(("5-10K", "404"))
+                } else if t >= 10 && m <= 20 {
+                    Some(("10-20K", "405"))
+                } else if t >= 20 && m <= 50 {
+                    Some(("20-50K", "406"))
+                } else {
+                    None
+                }
+            }
+            "最高月薪不低于" => {
+                if t > 50 {
+                    Some(("50K以上", "407"))
+                } else if !self.salary_max_enabled {
+                    None
+                } else if m <= 3 {
+                    Some(("3K以下", "402"))
+                } else if t > 3 && m <= 5 {
+                    Some(("3-5K", "403"))
+                } else if t > 5 && m <= 10 {
+                    Some(("5-10K", "404"))
+                } else if t > 10 && m <= 20 {
+                    Some(("10-20K", "405"))
+                } else if t > 20 && m <= 50 {
+                    Some(("20-50K", "406"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn boss_filter_params(&self) -> Vec<(&'static str, String)> {
+        if !self.use_boss_filters {
+            return vec![];
+        }
+        let mut out = vec![];
+        if let Some((_, code)) = JOB_TYPES
+            .iter()
+            .find(|(name, code)| *name == self.job_type && !code.is_empty())
+        {
+            out.push(("jobType", (*code).to_owned()));
+        }
+        if let Some((_, code)) = self.boss_salary_bucket() {
+            out.push(("salary", code.to_owned()));
+        }
+        let exp = match self.experience_limit() {
+            "经验不限" => Some("101"),
+            "在校/应届" => Some("101,108,102"),
+            "1年以内" => Some("101,108,102,103"),
+            "1-3年" => Some("101,108,102,103,104"),
+            "3-5年" => Some("101,108,102,103,104,105"),
+            "5-10年" => Some("101,108,102,103,104,105,106"),
+            _ => None,
+        };
+        if let Some(codes) = exp {
+            out.push(("experience", codes.to_owned()));
+        }
+        let degree = match self.education_limit() {
+            "初中及以下" => Some("209"),
+            "中专/中技" => Some("209,208"),
+            "高中" => Some("209,208,206"),
+            "大专" => Some("209,208,206,202"),
+            "本科" => Some("209,208,206,202,203"),
+            "硕士" => Some("209,208,206,202,203,204"),
+            _ => None,
+        };
+        if let Some(codes) = degree {
+            out.push(("degree", codes.to_owned()));
+        }
+        let scales: Vec<&str> = SCALES
+            .iter()
+            .filter_map(|(name, code)| {
+                self.company_scales
+                    .iter()
+                    .any(|s| s == name)
+                    .then_some(*code)
+            })
+            .collect();
+        if !scales.is_empty() && scales.len() < SCALES.len() {
+            out.push(("scale", scales.join(",")));
+        }
+        out
+    }
+
+    pub fn boss_filter_summary(&self) -> String {
+        if !self.use_boss_filters {
+            return "已关闭（仅按网页文本筛选）".into();
+        }
+        let mut parts = vec![];
+        if self.job_type != "不限" {
+            parts.push(format!("求职类型={}", self.job_type));
+        }
+        if let Some((label, _)) = self.boss_salary_bucket() {
+            parts.push(format!("薪资={label}"));
+        }
+        let exp = self.experience_limit();
+        if !matches!(exp, "不限" | "10年以上") {
+            let text = if exp == "经验不限" {
+                "经验=经验不限".into()
+            } else {
+                format!("经验≤{exp}")
+            };
+            parts.push(text);
+        }
+        let edu = self.education_limit();
+        if !matches!(edu, "不限" | "博士") {
+            parts.push(format!("学历≤{edu}"));
+        }
+        let scales: Vec<&str> = SCALES
+            .iter()
+            .filter_map(|(name, _)| {
+                self.company_scales
+                    .iter()
+                    .any(|s| s == name)
+                    .then_some(*name)
+            })
+            .collect();
+        if !scales.is_empty() && scales.len() < SCALES.len() {
+            parts.push(format!("规模={}", scales.join("/")));
+        }
+        if parts.is_empty() {
+            "不限（当前条件无需页面预筛）".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
     pub fn salary_preview(&self) -> Result<SalaryPreview> {
         self.validate_salary()?;
+        ensure!(
+            BOSS_SALARIES
+                .iter()
+                .any(|(name, _)| *name == self.boss_salary),
+            "BOSS 薪资预筛选项无效"
+        );
+        let boss_filter = if !self.use_boss_filters {
+            "BOSS 页面预筛：已关闭，仅按网页文本精确筛选".into()
+        } else if let Some((label, _)) = self.boss_salary_bucket() {
+            let mode = if self.boss_salary == "自动" {
+                "自动选"
+            } else {
+                "指定"
+            };
+            if self.salary_mode == "不限" {
+                format!("BOSS 页面预筛：{mode}「{label}」（本地不限月薪）")
+            } else {
+                format!("BOSS 页面预筛：{mode}「{label}」，本地继续按精确月薪复核")
+            }
+        } else if self.salary_mode == "不限" {
+            "BOSS 页面预筛：不限薪资".into()
+        } else if self.boss_salary == "不限" {
+            "BOSS 页面预筛：不限档位，仅由本地精确筛选".into()
+        } else {
+            "BOSS 页面预筛：自动不限档位（跨多个 BOSS 档位，避免漏掉高薪岗）".into()
+        };
         let mut preview = SalaryPreview {
             summary: self.salary_summary(),
+            boss_filter,
             ..Default::default()
         };
         if self.salary_mode == "不限" {
@@ -308,12 +551,19 @@ impl Options {
                 .split([',', '，', '\n'])
                 .chain(titles.iter().map(String::as_str)),
         );
+        let filters = self.boss_filter_params();
         let mut out = vec![];
         for query in queries {
             let mut url = Url::parse("https://www.zhipin.com/web/geek/jobs")?;
-            url.query_pairs_mut()
-                .append_pair("query", &query)
-                .append_pair("city", self.city_code().unwrap());
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs
+                    .append_pair("query", &query)
+                    .append_pair("city", self.city_code().unwrap());
+                for (k, v) in &filters {
+                    pairs.append_pair(k, v);
+                }
+            }
             out.push((query, url));
         }
         Ok(out)
@@ -334,6 +584,7 @@ impl Options {
 #[derive(Default, Serialize)]
 pub struct SalaryPreview {
     pub summary: String,
+    pub boss_filter: String,
     pub pass: Vec<String>,
     pub skip: Vec<String>,
 }
@@ -564,6 +815,19 @@ impl Job {
             return Some(format!(
                 "学历要求「{}」不符合我的学历「{limit}」",
                 self.education
+            ));
+        }
+        if !opt.company_scales.is_empty()
+            && opt.company_scales.len() < SCALES.len()
+            && !self.company_profile.scale.is_empty()
+            && !opt
+                .company_scales
+                .iter()
+                .any(|s| s == &self.company_profile.scale)
+        {
+            return Some(format!(
+                "公司规模「{}」不在所选范围内",
+                self.company_profile.scale
             ));
         }
         None

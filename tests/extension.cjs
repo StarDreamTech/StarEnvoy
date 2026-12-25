@@ -562,3 +562,44 @@ test('popup can persist opt-out while idle without approving any task',async () 
   assert.equal(events.at(-1),false);
   assert.equal(events.includes('authorize'),false);
 });
+
+test('native BOSS filter parameters are validated, applied across queries and guarded against changes', async () => {
+  for (const bad of [
+    { filters: [] },
+    { filters: { unknown: '1' } },
+    { filters: { jobType: '1902' } },
+    { filters: { salary: '405,406' } },
+    { filters: { experience: '101,101' } },
+    { filters: { degree: '999' } },
+    { filters: { scale: '' } },
+  ]) {
+    const f = fixture();
+    assert.ok((await f.start({ ...hello, ...bad })).error && f.port.closed);
+    assert.deepEqual(f.urls, []);
+  }
+
+  const filters = {
+    jobType: '1901',
+    salary: '405',
+    experience: '101,108,102,103,104',
+    degree: '209,208,206,202,203',
+    scale: '302,304',
+  };
+  const f = fixture();
+  await f.ready({ ...hello, contacts: 1, filters });
+  const firstUrl = new URL(f.urls[0]);
+  assert.equal(firstUrl.searchParams.get('jobType'), '1901');
+  assert.equal(firstUrl.searchParams.get('salary'), '405');
+  assert.equal(firstUrl.searchParams.get('experience'), '101,108,102,103,104');
+  assert.equal(firstUrl.searchParams.get('degree'), '209,208,206,202,203');
+  assert.equal(firstUrl.searchParams.get('scale'), '302,304');
+
+  // Raw commas and reordered multi-select codes from BOSS Vue router remain valid.
+  f.tab.url = 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101020100&jobType=1901&salary=405&experience=104,101,108,102,103&degree=203,202,206,208,209&scale=304,302';
+  assert.equal((await f.receive({ action: 'detail' })).data, true);
+
+  // Clearing or changing a filter mid-task immediately blocks contact.
+  f.tab.url = 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101020100&jobType=1901&salary=406&experience=101,108,102,103,104&degree=209,208,206,202,203&scale=302,304';
+  const tampered = await f.receive({ action: 'contact' });
+  assert.match(tampered.error, /筛选条件已更改/);
+});

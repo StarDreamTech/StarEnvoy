@@ -38,9 +38,16 @@ fn err(e: impl std::fmt::Display) -> String {
 #[tauri::command]
 fn initial(app: State<App>) -> Reply<Value> {
     let opt = app.store.load().map_err(err)?;
-    Ok(
-        json!({"revision":assistant::config::revision(&opt),"options":opt,"cities":CITIES.iter().map(|p|p.0).collect::<Vec<_>>(),"experiences":EXP,"educations":EDU}),
-    )
+    Ok(json!({
+        "revision":assistant::config::revision(&opt),
+        "options":opt,
+        "cities":CITIES.iter().map(|p|p.0).collect::<Vec<_>>(),
+        "experiences":EXP,
+        "educations":EDU,
+        "job_types":JOB_TYPES.iter().map(|p|p.0).collect::<Vec<_>>(),
+        "boss_salaries":BOSS_SALARIES.iter().map(|p|p.0).collect::<Vec<_>>(),
+        "scales":SCALES.iter().map(|p|p.0).collect::<Vec<_>>(),
+    }))
 }
 
 #[tauri::command]

@@ -1529,3 +1529,113 @@ fn analyze_a_collected_run_without_touching_contact_history() {
     assert!(read(&store, "jobs", json!({"run_id":"../../"})).is_err());
     assert!(!store.path().exists());
 }
+
+#[test]
+fn boss_native_filters_map_limits_job_type_and_company_scales() {
+    let mut opt = Options {
+        job_type: "全职".into(),
+        company_scales: vec!["500-999人".into(), "20-99人".into(), "20-99人".into()],
+        salary_mode: "最低薪资不低于".into(),
+        salary_k: 12,
+        salary_max_enabled: true,
+        salary_max: 20,
+        experiences: vec!["1-3年".into()],
+        educations: vec!["本科".into()],
+        ..options()
+    };
+    opt.normalize();
+    assert_eq!(opt.company_scales, ["20-99人", "500-999人"]);
+    let url = &opt.urls().unwrap()[0].1;
+    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(params.get("jobType").map(String::as_str), Some("1901"));
+    assert_eq!(params.get("salary").map(String::as_str), Some("405"));
+    assert_eq!(
+        params.get("experience").map(String::as_str),
+        Some("101,108,102,103,104")
+    );
+    assert_eq!(
+        params.get("degree").map(String::as_str),
+        Some("209,208,206,202,203")
+    );
+    assert_eq!(params.get("scale").map(String::as_str), Some("302,304"));
+
+    // Local company_scales fallback rejects mismatched explicit tags and allows missing card tags.
+    let mut j = job("scale");
+    j.salary = "12-18K".into();
+    assert!(j.reject(&opt).is_none());
+    j.company_profile.scale = "0-20人".into();
+    assert!(j.reject(&opt).unwrap().contains("公司规模"));
+    j.company_profile.scale = "500-999人".into();
+    assert!(j.reject(&opt).is_none());
+
+    // Selecting all scales or top limits omits redundant BOSS parameters.
+    opt.company_scales = SCALES.iter().map(|(s, _)| (*s).to_owned()).collect();
+    opt.experiences = vec!["10年以上".into()];
+    opt.educations = vec!["博士".into()];
+    opt.job_type = "不限".into();
+    opt.salary_max_enabled = false;
+    let url = &opt.urls().unwrap()[0].1;
+    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    for key in ["jobType", "salary", "experience", "degree", "scale"] {
+        assert!(!params.contains_key(key), "unexpected {key}");
+    }
+
+    // Manual BOSS salary override works even without ceiling, and disabling use_boss_filters clears all.
+    opt.boss_salary = "10-20K".into();
+    assert_eq!(opt.boss_salary_bucket(), Some(("10-20K", "405")));
+    opt.use_boss_filters = false;
+    assert!(opt.boss_filter_params().is_empty());
+}
+
+#[test]
+fn automatic_boss_salary_bucket_never_drops_locally_accepted_offers() {
+    let bucket_bounds = |code: &str| -> (u16, u16) {
+        match code {
+            "402" => (0, 3),
+            "403" => (3, 5),
+            "404" => (5, 10),
+            "405" => (10, 20),
+            "406" => (20, 50),
+            "407" => (50, u16::MAX),
+            _ => unreachable!(),
+        }
+    };
+    for mode in ["最高月薪不低于", "最低薪资不低于", "薪资范围包含"] {
+        for target in [1, 2, 3, 4, 5, 8, 10, 11, 15, 19, 20, 25, 49, 50, 51, 60] {
+            for max in [0, 3, 5, 10, 15, 20, 25, 50, 60] {
+                if max != 0 && max <= target {
+                    continue;
+                }
+                let opt = Options {
+                    salary_mode: mode.into(),
+                    salary_k: target,
+                    salary_max_enabled: max != 0,
+                    salary_max: max.max(20),
+                    ..options()
+                };
+                opt.validate().unwrap();
+                let Some((label, code)) = opt.boss_salary_bucket() else {
+                    continue;
+                };
+                let (b_low, b_high) = bucket_bounds(code);
+                for low in 1..=70u16 {
+                    for high in low..=70u16 {
+                        let mut j = job("pay");
+                        j.salary = format!("{low}-{high}K");
+                        if j.reject(&opt).is_none() {
+                            let overlaps = if low == high {
+                                low >= b_low && low <= b_high
+                            } else {
+                                high > b_low && low < b_high
+                            };
+                            assert!(
+                                overlaps,
+                                "{mode} target={target} max={max} picked {label}({code}) but missed {low}-{high}K"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

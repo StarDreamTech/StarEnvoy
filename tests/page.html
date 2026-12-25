@@ -80,6 +80,17 @@
     check(changed({ ...opening, action: 'contact' }).error && !clicks, 'no click after city changes');
     const match = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100'));
     check(match(opening).data.length === 1, 'matching search');
+    const filteredUrl = new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100&jobType=1901&salary=405&experience=104,101&degree=203,202&scale=302,303');
+    const filteredSearch = {
+      query: 'Python', city: '101210100', jobType: '1901', salary: '405',
+      experience: '101,104', degree: '202,203', scale: '302,303',
+    };
+    check(pageAt(filteredUrl)({ action: 'cards', opening: true, search: filteredSearch }).data.length === 1,
+      'matching native BOSS filter params');
+    check(match({ action: 'cards', opening: true, search: filteredSearch }).data === 'mismatch',
+      'detect cleared native BOSS filter while opening');
+    check(match({ action: 'contact', search: filteredSearch }).error && !clicks,
+      'block contact when native BOSS filter changes');
     const personal = { ...opening, opening: false, personal: true };
     check(home(personal).error && !clicks, 'personal tab requires a job list');
     check(changed(personal).error && !clicks, 'personal tab rejects a different city');

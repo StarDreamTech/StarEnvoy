@@ -344,6 +344,8 @@ impl<P: Page> Run<'_, P> {
                 "经验"
             } else if reason.starts_with("学历") {
                 "学历"
+            } else if reason.starts_with("公司规模") {
+                "公司规模"
             } else {
                 "薪资"
             };
@@ -468,6 +470,10 @@ impl<P: Page> Run<'_, P> {
             self.opt.salary_summary(),
             self.opt.experience_limit(),
             self.opt.education_limit()
+        ));
+        self.log(format!(
+            "BOSS 页面预筛 · {}",
+            self.opt.boss_filter_summary()
         ));
         let mut budgets = vec![self.opt.max_scrolls; urls.len()];
         let mut passes = 0;
