@@ -265,11 +265,8 @@ impl Browser {
         );
         Ok(reply["result"]["value"].take())
     }
-    pub fn login(&mut self) -> Result<()> {
-        self.call(
-            "Page.navigate",
-            json!({"url":"https://www.zhipin.com/web/user/?ka=header-login"}),
-        )?;
+    pub fn login(&mut self, platform: crate::model::Platform) -> Result<()> {
+        self.call("Page.navigate", json!({"url":platform.login_url()}))?;
         Ok(())
     }
 }
@@ -284,7 +281,7 @@ impl Page for Browser {
         let r = self.call("Page.navigate", json!({"url":url.as_str()}))?;
         ensure!(
             r["errorText"].is_null(),
-            "无法打开 BOSS 搜索页，请检查网络连接"
+            "无法打开招聘搜索页，请检查网络连接"
         );
         // A navigation may commit several documents. Run waits for the requested list.
         Ok(())
@@ -297,7 +294,14 @@ impl Page for Browser {
                 .collect(),
         );
         let opening = request["action"] == "cards" && request["opening"] == true;
-        let response = match self.eval(format!("({}\n)({request})", include_str!("page.js"))) {
+        let script = if url.origin().ascii_serialization() == crate::model::Platform::Yupao.origin()
+        {
+            request["search"] = json!({"query":request["search"]["keywords"], "path":url.path()});
+            include_str!("yupao.js")
+        } else {
+            include_str!("page.js")
+        };
+        let response = match self.eval(format!("({script}\n)({request})")) {
             Err(e) if e.is::<ContextChanged>() && opening => {
                 json!({"data":"redirect"})
             }

@@ -74,12 +74,12 @@ fn install_skill() -> Reply<PathBuf> {
 }
 
 #[tauri::command]
-async fn login(app: State<'_, App>) -> Reply<()> {
+async fn login(app: State<'_, App>, platform: Platform) -> Reply<()> {
     let store = app.store.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = store.lock().map_err(err)?;
         Browser::new(&store.0)
-            .and_then(|mut b| b.login())
+            .and_then(|mut b| b.login(platform))
             .map_err(err)
     })
     .await

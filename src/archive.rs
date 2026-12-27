@@ -20,7 +20,7 @@ fn timestamp() -> String {
 }
 
 fn job_fields(job: &Job) -> Value {
-    json!({"title":job.title,"company":job.company,"salary":job.salary,"experience":job.experience,
+    json!({"platform":if job.link.starts_with("https://www.yupao.com/") {"yupao"} else {"boss"},"title":job.title,"company":job.company,"salary":job.salary,"experience":job.experience,
         "education":job.education,"area":job.area,"tags":job.tags,"status":job.status,
         "activity":job.hr.activity_bucket,"skills":job.detail.skills,"detail_status":job.detail.status,
         "link":job_url(&job.link).map(|u|u.to_string())})

@@ -67,7 +67,7 @@ async function send(type) {
     return;
   }
   $('start').disabled = false;
-  $('city').textContent = state.cityName + ' · ' + state.queries.length + ' 个搜索词';
+  $('city').textContent = (state.platform === 'yupao' ? '鱼泡直聘 · ' : 'BOSS 直聘 · ') + state.cityName + ' · ' + state.queries.length + ' 个搜索词';
   $('queries').textContent = state.queries.join('、');
   const mode = state.contacts ? '最多沟通 ' + state.contacts + ' 个岗位，间隔至少 ' + state.interval + ' 秒。'
     : '仅采集符合条件的岗位，不发消息。';

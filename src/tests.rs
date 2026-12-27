@@ -57,6 +57,8 @@ fn monthly_salary_units_and_ranges() {
         ("20K-30K", 20., 30.),
         ("12000-17000元/月", 12., 17.),
         ("1.5-2万", 15., 20.),
+        ("4千-1.5万/月", 4., 15.),
+        ("2-2.5万/月", 20., 25.),
         ("1.2万 ～ 8千", 8., 12.),
         ("15k", 15., 15.),
         ("1.5 W", 15., 15.),
@@ -1638,4 +1640,81 @@ fn automatic_boss_salary_bucket_never_drops_locally_accepted_offers() {
             }
         }
     }
+}
+
+#[test]
+fn yupao_cities_and_keywords_never_inherit_boss_filters() {
+    let legacy: Options = serde_json::from_value(json!({"city":"上海"})).unwrap();
+    assert_eq!(legacy.platform, Platform::Boss);
+    assert_eq!(legacy.city_code(), Some("101020100"));
+    for (city, id) in [
+        ("全国", "1"),
+        ("北京", "2"),
+        ("上海", "25"),
+        ("广州", "76"),
+        ("深圳", "77"),
+        ("杭州", "383"),
+        ("南京", "220"),
+        ("苏州", "221"),
+        ("成都", "322"),
+        ("武汉", "180"),
+        ("西安", "311"),
+    ] {
+        let o = Options {
+            platform: Platform::Yupao,
+            city: city.into(),
+            query: "C++ & Rust，后端，后端".into(),
+            use_boss_filters: true,
+            search_title_keywords: false,
+            ..options()
+        };
+        assert_eq!(o.city_code(), Some(id));
+        assert!(o.boss_filter_params().is_empty());
+        let urls = o.urls().unwrap();
+        assert_eq!(urls.len(), 2);
+        assert_eq!(
+            urls[0].1.as_str(),
+            format!("https://www.yupao.com/topic/a{id}c0/?keywords=C%2B%2B+%26+Rust")
+        );
+        assert_eq!(urls[1].0, "后端");
+    }
+}
+
+#[test]
+fn yupao_job_identity_is_scoped_to_a_valid_public_link() {
+    let mut y = job("123");
+    y.link = "https://www.yupao.com/zhaogong/123/AB_2-3.html?recallAddressId=22".into();
+    assert_eq!(y.key(), "/zhaogong/123.html");
+    assert_ne!(y.key(), job("123").key());
+    for bad in [
+        "http://www.yupao.com/zhaogong/123.html",
+        "https://www.yupao.com.evil.example/zhaogong/123.html",
+        "https://www.yupao.com/zhaogong/0.html",
+        "https://www.yupao.com/y/123.html",
+        "https://www.yupao.com/job_detail/123.html",
+        "https://www.zhipin.com/zhaogong/123.html",
+    ] {
+        assert!(job_url(bad).is_none());
+    }
+    let (_dir, store) = temp();
+    let o = Options {
+        platform: Platform::Yupao,
+        ..options()
+    };
+    let (r, _, a, _, _) = simulate(&store, &o, MockPage::default());
+    assert!(r.is_err());
+    assert!(!a.iter().any(|v| v == "contact"));
+    let mut dup = y.clone();
+    dup.link = "https://www.yupao.com/zhaogong/123.html".into();
+    let (r, s, a, _, _) = simulate(
+        &store,
+        &o,
+        MockPage {
+            jobs: vec![y, dup],
+            ..MockPage::default()
+        },
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.contacted, 1);
+    assert_eq!(a.iter().filter(|v| *v == "contact").count(), 1);
 }

@@ -313,3 +313,34 @@ fn boss_native_filters_round_trip_and_validate_via_cli() {
         );
     }
 }
+
+#[test]
+fn platform_change_is_previewed_and_persisted_without_overwriting_boss_preferences() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let patch = json!({"platform":"yupao"});
+    let plan = cli(dir, &["config", "preview", "-"], json!({"patch":patch}));
+    assert_eq!(
+        plan["changes"]["platform"],
+        json!({"from":"boss","to":"yupao"})
+    );
+    cli(
+        dir,
+        &["config", "apply", "-"],
+        json!({"patch":patch,"preview_id":plan["preview_id"]}),
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["platform"], "yupao");
+    assert_eq!(saved["city"], "深圳");
+    assert_eq!(saved["auto_contact"], false);
+    assert!(
+        !run(
+            dir,
+            &["config", "preview", "-"],
+            r#"{"patch":{"platform":"other"}}"#
+        )
+        .status
+        .success()
+    );
+}

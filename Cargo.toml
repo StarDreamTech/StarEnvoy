@@ -1,10 +1,10 @@
 [package]
 name = "starenvoy"
-version = "2.7.0"
+version = "2.8.2"
 repository = "https://github.com/StarDreamTech/StarEnvoy"
 edition = "2024"
 rust-version = "1.90"
-description = "星使 · BOSS 岗位筛选与沟通助手"
+description = "星使 · BOSS 与鱼泡岗位筛选与沟通助手"
 
 [features]
 default = ["custom-protocol"]

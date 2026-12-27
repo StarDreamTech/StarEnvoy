@@ -19,7 +19,7 @@ pub struct LoginRequired;
 
 impl std::fmt::Display for LoginRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("请在已打开的浏览器中登录 BOSS，完成后重新采集。")
+        f.write_str("请在已打开的浏览器中登录招聘平台，完成后重新采集。")
     }
 }
 impl std::error::Error for LoginRequired {}
@@ -158,14 +158,14 @@ impl<P: Page> Run<'_, P> {
             };
             let state = match result.as_str() {
                 Some("home") if current || home_samples >= 3 => {
-                    bail!(SearchBlocked("BOSS 返回首页，未加载搜索结果。".into()))
+                    bail!(SearchBlocked("招聘网站返回首页，未加载搜索结果。".into()))
                 }
                 Some("mismatch") if current => {
                     bail!(SearchBlocked("原标签页的城市或搜索词与任务不一致。".into()))
                 }
-                Some("home") => "浏览器停在 BOSS 首页",
-                Some("redirect") => "等待 BOSS 页面跳转完成",
-                Some("checking") => "等待 BOSS 页面检查完成",
+                Some("home") => "浏览器停在招聘网站首页",
+                Some("redirect") => "等待招聘页面跳转完成",
+                Some("checking") => "等待招聘页面检查完成",
                 Some("loading") => "等待浏览器加载搜索页",
                 Some("empty_list") => "等待空列表加载岗位",
                 Some("mismatch") => "等待搜索词和城市与设置一致",
@@ -227,6 +227,8 @@ impl<P: Page> Run<'_, P> {
             if button_missing {
                 let reason = if panel.button == "no_link" {
                     "无法核对详情链接"
+                } else if self.opt.platform == Platform::Yupao {
+                    "鱼泡未找到可核对的免费沟通入口，已跳过"
                 } else {
                     "未找到唯一可用的「立即沟通」或「继续沟通」按钮"
                 };
@@ -241,9 +243,12 @@ impl<P: Page> Run<'_, P> {
             }
             if self.opt.personal_browser {
                 let state = match panel.button.as_str() {
+                    "ready" if self.opt.platform == Platform::Yupao => "鱼泡免费沟通入口已就绪",
                     "ready" => "立即沟通",
                     "old" => "继续沟通（已联系）",
                     "no_link" => "无法核对详情链接",
+                    "no_recruiter" => "无法核对招聘者",
+                    "disabled" => "沟通按钮不可用",
                     _ => "沟通按钮未就绪",
                 };
                 self.log(format!("详情检查 · {} · {state}", job.title));
@@ -269,7 +274,7 @@ impl<P: Page> Run<'_, P> {
                 self.store.finish_contact(None)?;
                 return Err(e);
             }
-            Ok(v) if v == "clicked" => self.receipt(),
+            Ok(v) if v == "clicked" => self.receipt(job),
             Ok(v) if v == "old" => Ok(OLD),
             Ok(v) if v == "limit" => Ok(LIMIT),
             Ok(v) if v == "changed" => Ok("未沟通（岗位详情变化）"),
@@ -296,13 +301,13 @@ impl<P: Page> Run<'_, P> {
         }
         Ok(())
     }
-    fn receipt(&mut self) -> Result<&'static str> {
+    fn receipt(&mut self, job: &Job) -> Result<&'static str> {
         for poll in 0..40 {
             if poll == 25 {
                 self.log("回执尚未出现，继续核对，避免重复点击沟通".into());
             }
             self.page.sleep(300);
-            match self.page.action(json!({"action":"outcome"}))?.as_str() {
+            match self.page.action(json!({"action":"outcome","job":{"link":job.link,"title":job.title,"salary":job.salary}}))?.as_str() {
                 Some("limit") => return Ok(LIMIT),
                 Some("new") => return Ok(NEW),
                 Some("waiting") => (),
@@ -324,6 +329,15 @@ impl<P: Page> Run<'_, P> {
         Ok(())
     }
     fn process(&mut self, mut job: Job, known: &HashSet<String>) -> Result<()> {
+        if let Some(url) = job_url(&job.link) {
+            ensure!(
+                url.origin().ascii_serialization() == self.opt.platform.origin(),
+                "岗位来自其他平台，已停止任务"
+            );
+        } else if self.opt.platform == Platform::Yupao {
+            self.skipped(job, "无法核对鱼泡岗位链接", "标题");
+            return Ok(());
+        }
         job.hr.refresh();
         self.log(format!(
             "{} · {} · {} · {} · {} · {}",
@@ -411,7 +425,7 @@ impl<P: Page> Run<'_, P> {
         let limit = job.status == LIMIT;
         self.publish(job);
         ensure!(!limit, "已达到今日沟通上限，任务已停止");
-        ensure!(!uncertain, "沟通结果待核实，已停止，请在 BOSS 中查看");
+        ensure!(!uncertain, "沟通结果待核实，已停止，请在招聘平台中查看");
         if sent && !self.full() {
             self.status(format!(
                 "已发起沟通 · 间隔 {} 秒",
@@ -472,7 +486,8 @@ impl<P: Page> Run<'_, P> {
             self.opt.education_limit()
         ));
         self.log(format!(
-            "BOSS 页面预筛 · {}",
+            "{} · {}",
+            self.opt.platform.name(),
             self.opt.boss_filter_summary()
         ));
         let mut budgets = vec![self.opt.max_scrolls; urls.len()];

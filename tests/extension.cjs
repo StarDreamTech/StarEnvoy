@@ -41,7 +41,7 @@ function fixture(preference) {
         queueMicrotask(() => { tab.onWait?.(); fn(); });
       }
     },
-    importScripts: () => vm.runInContext(file('src/page.js'), context),
+    importScripts: (...files) => files.forEach(name => vm.runInContext(file('src/'+name), context)),
     chrome: {
       runtime: {
         id, getURL: (s) => root + s, onMessage: on('popup'), getManifest: () => manifest,
@@ -71,11 +71,12 @@ function fixture(preference) {
         async executeScript({ target, func, args, world }) {
           assert.equal(world, 'ISOLATED');
           assert.equal(target.tabId, tab.id);
-          assert.equal(func.name, 'jobPage');
+          const fish = new URL(tab.url).hostname === 'www.yupao.com';
+          assert.equal(func.name, fish ? 'yupaoPage' : 'jobPage');
           const cmd = args[0];
           if (!cmd.opening) assert.deepEqual([...target.documentIds], [tab.doc]);
           assert.equal(cmd.personal, true);
-          assert.equal(cmd.search.query, new URL(tab.url).searchParams.get('query'));
+          assert.equal(cmd.search.query, new URL(tab.url).searchParams.get(fish ? 'keywords' : 'query'));
           actions.push(cmd.action);
           const data = { contact: 'clicked', outcome: 'new', cards: tab.cards ?? [] }[cmd.action] ?? true;
           return [{ documentId: tab.doc, result: { data } }];
@@ -111,10 +112,10 @@ function fixture(preference) {
     advance(ms) { now += ms; } };
 }
 
-test('native host is limited to this extension and only the BOSS host is requested', () => {
+test('native host is limited to this extension and only the two recruitment hosts is requested', () => {
   assert.ok(file('src/personal.rs').includes(root));
   assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting', 'storage', 'alarms']);
-  assert.deepEqual(manifest.host_permissions, ['https://www.zhipin.com/*']);
+  assert.deepEqual(manifest.host_permissions, ['https://www.zhipin.com/*','https://www.yupao.com/*']);
   assert.equal(manifest.content_scripts, undefined);
 });
 
@@ -602,4 +603,47 @@ test('native BOSS filter parameters are validated, applied across queries and gu
   f.tab.url = 'https://www.zhipin.com/web/geek/jobs?query=C%2B%2B+%26+Rust&city=101020100&jobType=1901&salary=406&experience=101,108,102,103,104&degree=209,208,206,202,203&scale=302,304';
   const tampered = await f.receive({ action: 'contact' });
   assert.match(tampered.error, /筛选条件已更改/);
+});
+
+const yupaoTask = { ...hello, platform: 'yupao', city: '25', filters: {} };
+
+test('Yupao uses the approved city and exact keyword, scrolling and switching in its own tab', async () => {
+  const f = fixture();
+  await f.ready(yupaoTask);
+  assert.equal(f.urls[0], 'https://www.yupao.com/topic/a25c0/?keywords=C%2B%2B+%26+Rust');
+  f.events.updated(f.tab.id, {status:'loading'}, f.tab); // embedded map reload
+  assert.ok((await f.receive({ action:'select' })).data);
+  assert.ok((await f.receive({ action:'detail' })).data);
+  assert.ok((await f.receive({ action:'scroll' })).data);
+  assert.ok((await f.receive({ action:'search' })).data);
+  assert.deepEqual((await f.receive(cards)).data, []);
+  assert.equal(new URL(f.urls[1]).searchParams.get('keywords'), '后端');
+  assert.match((await f.receive({action:'contact'})).error, /未授权/);
+  assert.ok(!f.actions.includes('contact'));
+});
+
+test('Yupao rejects unrecognized platforms, cities and BOSS-only parameters', async () => {
+  for (const patch of [{platform:'unknown'},{city:'025'},{cityName:'北京'},{city:'25/c0'},
+                       {city:'101020100'},{filters:{jobType:'1901'}}]) {
+    const f = fixture();
+    assert.ok((await f.start({...yupaoTask, ...patch})).error);
+    assert.equal(f.urls.length, 0);
+  }
+});
+
+test('Yupao cannot act on another document, platform, search or login screen', async () => {
+  for (const mutate of [
+    f => { f.tab.doc = 'new-document'; },
+    f => { f.tab.url = f.tab.url.replace('a25c0', 'a2c0'); },
+    f => { f.tab.url += '&keywords=JS'; },
+    f => { f.tab.url = 'https://www.yupao.com/login/'; },
+    f => { f.tab.url = 'https://www.yupao.com/verify/'; },
+    f => { f.tab.url = 'https://www.zhipin.com/web/geek/jobs?query=x'; },
+  ]) {
+    const f = fixture();
+    await f.ready({...yupaoTask, contacts:1});
+    mutate(f);
+    assert.ok((await f.receive({action:'contact'})).error);
+    assert.ok(!f.actions.includes('contact'));
+  }
 });

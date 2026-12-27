@@ -44,6 +44,7 @@ fn number(description: &str, maximum: u16) -> Value {
 
 pub fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"minProperties":1,"properties":{
+        "platform":choices("招聘平台。boss 为 BOSS 直聘，yupao 为鱼泡直聘", &["boss","yupao"]),
         "city":choices("工作城市", &CITIES.iter().map(|p| p.0).collect::<Vec<_>>()),
         "query":{"type":"string","minLength":1,"maxLength":300,"description":"搜索词，用逗号分隔。不会限制标题"},
         "title_keywords":words("替换标题关键词。空数组取消标题限制"),

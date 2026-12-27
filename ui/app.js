@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const form = $('filters');
 const field = (name) => form.elements.namedItem(name);
+const isYupao = () => field('platform').value === 'yupao';
+const platformName = () => isYupao() ? '鱼泡直聘' : 'BOSS 直聘';
 const { invoke, Channel } = window.__TAURI__.core;
 const jobs = [];
 let records = [],
@@ -89,6 +91,7 @@ async function previewSalary() {
   const useBoss = field('use_boss_filters').checked;
   const bossSalary = field('boss_salary').value || '自动';
   const values = {
+    platform: field("platform").value,
     salary_mode: mode,
     salary_k: target.disabled ? 0 : Number(target.value),
     salary_max_enabled: !ceiling.disabled,
@@ -136,6 +139,9 @@ function sync() {
   const personal = $('personal').checked;
   $('install').hidden = !personal;
   $('login').hidden = personal;
+  $('bossFilters').hidden = isYupao();
+  $('fishFilters').hidden = !isYupao();
+  $('chatAction').textContent = isYupao() ? '鱼泡直聘的「免费聊」或「聊一聊」' : 'BOSS 直聘的「立即沟通」';
   const plan = searchPlan();
   $('keywordNote').textContent = '用逗号或换行分隔。' +
     (field('search_title_keywords').checked ? '合并去重后' : '岗位名仅用于筛选，') +
@@ -199,7 +205,7 @@ function sync() {
 }
 function readyState() {
   setState(
-    '准备就绪',
+    platformName() + ' · 准备就绪',
     $('personal').checked
       ? field('auto_contact').checked
         ? '点击即按当前条件自动沟通，最多 ' + field('max_contacts').value + ' 个，间隔 ' + field('contact_interval').value + ' 秒'
@@ -209,7 +215,7 @@ function readyState() {
 }
 function updated(event) {
   if (!ready || running) return;
-  if (event.target === $('personal')) {
+  if (event.target === $('personal') || event.target === field('platform')) {
     failure = null;
     loginRequired = false;
     switchTab('filters');
@@ -286,7 +292,7 @@ function eventReceived({ type, data }) {
     let title = data.message === '用户已停止' ? '已停止' : '任务结束';
     if (data.error) title = '任务中止';
     if (data.resume_query) title = '搜索页未就绪';
-    if (loginRequired) title = 'BOSS 未登录';
+    if (loginRequired) title = platformName() + '未登录';
     setState(title, data.message, data.error);
     log(loginRequired ? title + ' · ' + data.message : data.message);
     if (tab === 'history') reload();
@@ -380,7 +386,7 @@ $('confirm').onclose = () => {
 $('login').onclick = async () => {
   $('login').disabled = $('start').disabled = true;
   try {
-    await invoke('login');
+    await invoke('login', { platform: field('platform').value });
     notice('请在专用浏览器中完成登录，再开始采集。');
   } catch (e) {
     notice(String(e));
@@ -421,6 +427,7 @@ async function reload() {
   if (tab === 'history') render();
 }
 const baseColumns = {
+  platform: '平台',
   title: '岗位',
   company: '公司',
   salary: '月薪',
@@ -447,6 +454,7 @@ const moreColumns = {
   link: '链接',
 };
 const historyColumns = {
+  platform: '平台',
   recorded_at: '记录时间',
   title: '岗位',
   company: '公司',
@@ -455,7 +463,9 @@ const historyColumns = {
   'search.query': '搜索词',
   status: '沟通状态',
 };
-const cell = (j, k) => k.split('.').reduce((obj, part) => obj?.[part], j);
+const cell = (j, k) => k === 'platform'
+  ? (j.link?.startsWith('https://www.yupao.com/') || j.search?.platform === 'yupao' ? '鱼泡' : 'BOSS')
+  : k.split('.').reduce((obj, part) => obj?.[part], j);
 function renderSoon() {
   if (renderFrame) return;
   renderFrame = requestAnimationFrame(() => {
@@ -523,10 +533,10 @@ function render() {
       ? '已关闭自动接手。请核对本次任务，点击扩展中的授权按钮。'
       : '请保持 Chrome 打开。首次安装或升级后，请在扩展管理页加载新版星使。';
   } else if (needsLogin) {
-    heading.textContent = '请先登录 BOSS 直聘';
+    heading.textContent = '请先登录' + platformName();
     hint.textContent = $('personal').checked
-      ? '请在 Chrome 登录 BOSS，然后重新开始任务。'
-      : '若已关闭登录页，可点击右上角「登录 BOSS」重新打开。';
+      ? '请在 Chrome 登录' + platformName() + '，然后重新开始任务。'
+      : '若已关闭登录页，可点击右上角「登录平台」重新打开。';
   } else if (failed?.resume_query) {
     heading.textContent = failed.message;
     hint.textContent = `请在星使打开的原标签页选择「${field('city').value}」，搜索「${failed.resume_query}」。如有验证，请按页面提示完成。看到岗位列表后再读取，仅采集这个搜索词，不会发起沟通。`;

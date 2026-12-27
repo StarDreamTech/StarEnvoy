@@ -70,7 +70,7 @@ jobs:
             $installed = Get-Content "$ext\manifest.json" -Raw | ConvertFrom-Json
             $expected = Get-Content extension/manifest.json -Raw | ConvertFrom-Json
             if ($expected.version -ne $installed.version) { throw 'Wrong extension version' }
-            foreach ($file in 'page.js','worker.js','icon.png','popup.js','popup.css','popup.html') {
+            foreach ($file in 'page.js','yupao.js','worker.js','icon.png','popup.js','popup.css','popup.html') {
               if (!(Test-Path "$ext\$file")) { throw "Missing extension file: $file" }
             }
             Write-Host "Installed and launched StarEnvoy $($installed.version)"

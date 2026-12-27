@@ -14,6 +14,7 @@ const FILES: &[(&str, &[u8])] = &[
     ("popup.css", include_bytes!("../extension/popup.css")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("page.js", include_bytes!("page.js")),
+    ("yupao.js", include_bytes!("yupao.js")),
     ("icon.png", include_bytes!("../assets/logo.png")),
     (
         "manifest.json",

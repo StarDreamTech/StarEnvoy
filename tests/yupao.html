@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>星使 · 鱼泡离线页面测试</title>
+<!-- No live account or external requests. The address and job ID must agree. -->
+<header><a href="/zhaogong/a25_rmgz/">职位</a><span id="session">消息 简历</span></header>
+<input placeholder="搜索职位、公司" value="Python">
+<main>
+  <div id="list" style="height:110px;overflow:auto">
+    <div>
+      <a id="entry" href="https://www.yupao.com/zhaogong/123/aB_4.html?recallAddressId=25" target="_blank">
+        <div><div><div><b>Python</b>开发</div><span>8千-1.5万/月</span></div>
+        <div><span>后端</span><span>1-3年</span><span>本科</span></div></div>
+      </a>
+      <div><a href="/qiye/1.html">测试公司</a><span>上海·浦东</span></div>
+    </div>
+    <div style="height:600px"></div>
+  </div>
+  <div>
+    <div id="bar">
+      <div><div><h1>Python开发</h1><span>8千-1.5万/月</span></div></div>
+      <div id="resume">发送简历</div><div id="chat"><div>免费聊</div></div>
+    </div>
+    <div>
+      <div>职位详情：举报</div>
+      <div><span>后端</span><span>Python</span></div>
+      <div id="desc">开发接口</div>
+      <div>职位总结</div>
+      <div><div></div><div>
+        <div><span id="person">招聘员</span><span>IP：上海</span></div>
+        <div><p>测试公司</p><span>·</span><span>技术经理</span></div>
+      </div></div>
+      <div>工作地址：</div>
+      <a id="address" href="https://www.yupao.com/y/123.html">上海市</a>
+      <a id="more" href="https://www.yupao.com/zhaogong/123.html">查看更多信息</a>
+    </div>
+  </div>
+</main>
+<output></output>
+<script type="module">
+const output = document.querySelector('output');
+try {
+  const source = await (await fetch('../src/yupao.js')).text();
+  const pageAt = Function('location', 'return (' + source + '\n)');
+  const url = new URL('https://www.yupao.com/topic/a25c0/?keywords=Python');
+  const run = pageAt(url);
+  const search = {path:url.pathname,query:'Python'};
+  const read = (action, job, extras) => run({action,job,search,...extras});
+  const $ = id => document.getElementById(id);
+  let count=0, chats=0, resumes=0, selections=0;
+  function check(ok, label) {
+    if (!ok) throw Error(label);
+    count++;
+  }
+  $('entry').onclick = () => { selections++; };
+  $('resume').onclick = () => { resumes++; };
+  $('chat').onclick = () => { chats++; };
+  const rows = read('cards').data;
+  const card = rows[0];
+  check(rows.length === 1 && card.link.endsWith('/123.html'), 'one canonical listing');
+  check(card.title === 'Python开发' && card.area === '上海·浦东' && card.company === '测试公司', 'fields');
+  check(card.experience === '1-3年' && card.education === '本科' && card.salary === '8千-1.5万/月', 'filter fields');
+  check(read('scroll').data.top > 0 && read('scroll',null,{backtrack:true}).data.top === 0,'list scroll');
+  const panel = read('detail',card).data;
+  check(panel.button === 'ready' && panel.detail.description === '开发接口', 'free chat and details');
+  check(panel.hr.name === '招聘员' && panel.hr.title === '技术经理' && panel.detail.address === '上海市','recruiter');
+  const job = {...card,...panel};
+  const contact = () => read('contact',job).data;
+  $('more').href = 'https://www.yupao.com/zhaogong/124.html';
+  check(read('select',card).data && selections === 1, 'activate card');
+  check(read('detail',card).data === null && contact() === 'changed', 'stale detail');
+  $('more').href = card.link;
+  $('desc').textContent = '新要求';
+  check(contact() === 'changed','changed requirements');
+  $('desc').textContent = panel.detail.description;
+  $('person').textContent = '其他招聘员';
+  check(contact() === 'changed','changed recruiter');
+  $('person').textContent = panel.hr.name;
+  $('chat').textContent = '付费聊';
+  check(contact() === 'missing','paid contact');
+  $('chat').textContent = '免费聊';
+  $('chat').setAttribute('aria-disabled','true');
+  check(contact() === 'missing','disabled contact');
+  $('chat').removeAttribute('aria-disabled');
+  const extra = $('chat').cloneNode(true);
+  $('bar').append(extra);
+  check(contact() === 'missing','ambiguous contact');
+  extra.remove();
+  check(read('contact',job,{search:{...search,path:'/topic/a2c0/'}}).error,'wrong city');
+  check(read('contact',job,{search:{...search,query:'GO'}}).error,'wrong keyword');
+  const alert = document.createElement('div');
+  alert.role = 'dialog';
+  document.body.append(alert);
+  alert.textContent = '安全验证';
+  check(read('contact',job).error === 'verification_required','verification');
+  alert.textContent = '扫码登录';
+  check(read('contact',job).error === 'login_required','login modal');
+  alert.textContent = '今日沟通次数已达上限';
+  check(read('outcome',job).data === 'limit','daily limit');
+  alert.textContent = '请扫码';
+  check(read('outcome',job).error,'QR code');
+  alert.remove();
+  check(chats === 0 && resumes === 0,'no accidental click');
+  check(contact() === 'clicked' && chats === 1 && resumes === 0,'only free chat');
+  check(read('outcome',job).data === 'waiting','click is not confirmation');
+  $('chat').textContent = '继续聊';
+  check(read('outcome',job).data === 'new' && contact() === 'old' && chats === 1,'receipt and dedup');
+  $('chat').textContent = '聊一聊';
+  check(read('detail',job).data.button === 'ready','alternate label');
+  $('list').textContent = '暂无相关职位';
+  check(read('cards').data === 'empty_list','empty state');
+  $('session').textContent = '登录丨注册';
+  check(read('cards').error === 'login_required','logged out');
+  output.textContent = count + ' checks passed';
+} catch (e) {
+  output.textContent = 'FAIL: ' + e.message;
+}
+</script>

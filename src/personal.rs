@@ -200,7 +200,7 @@ impl Personal {
             .collect();
         let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
             "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
-            "city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
+            "platform":opt.platform,"city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "filters":filters,
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
         emit(Event::Pairing);

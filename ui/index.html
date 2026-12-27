@@ -74,7 +74,7 @@
             <input id="personal" name="personal_browser" form="filters" type="checkbox" />
             <span></span>常用浏览器
           </label>
-          <button id="login"><svg><use href="#loginIcon" /></svg>登录 BOSS</button>
+          <button id="login"><svg><use href="#loginIcon" /></svg>登录平台</button>
           <button id="install" hidden>安装扩展</button>
           <button
             id="github"
@@ -111,7 +111,13 @@
             <svg><use href="#search" /></svg>搜索目标
           </h2>
           <div class="row target">
+            <label>招聘平台<select name="platform">
+              <option value="boss">BOSS 直聘</option>
+              <option value="yupao">鱼泡直聘</option>
+            </select></label>
             <label>工作城市<select name="city"></select></label>
+          </div>
+          <div>
             <label
               >搜索词 <small>只用于搜索</small><input name="query" type="text" required maxlength="300" placeholder="Python，FastAPI"
             /></label>
@@ -209,7 +215,12 @@
               <p id="educationHint"></p>
             </div>
           </div>
-          <div class="bossFilterBox">
+          <div class="bossFilterBox" id="fishFilters" hidden>
+            <strong>鱼泡直聘</strong>
+            <p>按关键词和城市搜索，薪资、学历、经验及排除项在本地筛选。切回 BOSS 后恢复其页面预筛。</p>
+            <p>自动沟通只点「免费聊」或「聊一聊」，不会点「发送简历」。遇到扫码或无法确认的回执会停止。</p>
+          </div>
+          <div class="bossFilterBox" id="bossFilters">
             <label class="line">
               <span>联动 BOSS 页面筛选栏</span>
               <span class="toggle"><input type="checkbox" name="use_boss_filters" /><span></span></span>
@@ -367,7 +378,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.7.0</small>
+        ><small>v2.8.2</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">
@@ -432,10 +443,10 @@
       <ol>
         <li>点下方「打开扩展文件夹」，在 Google Chrome 地址栏输入 <code>chrome://extensions</code>。</li>
         <li>打开「开发者模式」，点「加载已解压的扩展程序」，选择刚打开的 <b>StarEnvoy-Extension</b> 文件夹。以后升级星使，打开新版后在 Chrome 点「重新加载」。</li>
-        <li>在 Chrome 登录 BOSS，核对账号、筛选条件和上限，点击「开始采集」或「开始沟通」。</li>
+        <li>在 Chrome 登录选定的招聘平台，核对账号、筛选条件和上限，点击「开始采集」或「开始沟通」。</li>
         <li>扩展默认自动接手。要逐次确认，请在 Chrome 工具栏的星使扩展里关闭「自动接手桌面任务」。</li>
       </ol>
-      <p>扩展仅操作它新建的 BOSS 任务页，不读取 Cookie。可以切换标签页，请勿刷新或改动任务页。任务结束后扩展回到待机状态。</p>
+      <p>扩展仅操作它新建的招聘任务页，不读取 Cookie。可以切换标签页，请勿刷新或改动任务页。任务结束后扩展回到待机状态。</p>
       <form method="dialog">
         <button value="close">关闭</button>
         <button id="showExtension" type="button" class="primary">打开扩展文件夹</button>
@@ -445,8 +456,7 @@
       <h2>确认开启自动沟通</h2>
       <p id="summary"></p>
       <p>
-        星使将点击 BOSS
-        的「立即沟通」，请确认当前登录账号和筛选条件。遇到平台限制或无法确认的回执会自动停止。
+        星使将点击<span id="chatAction"></span>，请确认当前登录账号和筛选条件。遇到平台限制或无法确认的回执会自动停止。
       </p>
       <form method="dialog">
         <button value="cancel" autofocus>返回设置</button

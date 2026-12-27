@@ -1,6 +1,12 @@
 'use strict';
 
-importScripts('page.js');
+importScripts('page.js', 'yupao.js');
+
+const yupao = 'https://www.yupao.com';
+const yupaoCities = new Map(Object.entries({
+  全国:'1', 北京:'2', 上海:'25', 广州:'76', 深圳:'77', 杭州:'383',
+  南京:'220', 苏州:'221', 成都:'322', 武汉:'180', 西安:'311',
+}));
 
 const site = 'https://www.zhipin.com';
 const host = 'com.stardreamfly.starenvoy';
@@ -56,7 +62,7 @@ function authorize(s) {
 
 function state(s) {
   const { contacts, interval, cityName, queries } = s.task;
-  return { connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
+  return { platform: s.task.platform, connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
 }
 
 function end(s, error) {
@@ -122,15 +128,17 @@ async function preview(s, msg) {
       '。请在同版本的桌面端开始任务，或更新扩展并在 Chrome 扩展管理页重新加载。');
   }
   let invalid;
-  if (!Array.isArray(msg.queries) || !msg.queries.length ||
+  const fish = msg.platform === 'yupao';
+  if (msg.platform !== undefined && !fish && msg.platform !== 'boss') invalid = '招聘平台';
+  else if (!Array.isArray(msg.queries) || !msg.queries.length ||
       !msg.queries.every((q) => typeof q === 'string' && q.trim())) invalid = '搜索词';
   else if (typeof msg.cityName !== 'string' || !msg.cityName.trim() ||
-           typeof msg.city !== 'string' || !/^\d{9}$/.test(msg.city)) invalid = '城市';
+           typeof msg.city !== 'string' || (fish ? yupaoCities.get(msg.cityName) !== msg.city : !/^\d{9}$/.test(msg.city))) invalid = '城市';
   else if (!Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000) invalid = '沟通上限';
   else if (![1, 2, 3].includes(msg.passes ?? 1) ||
            (!msg.contacts && (msg.passes ?? 1) !== 1)) invalid = '搜索轮数';
   else if (!Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) invalid = '沟通间隔';
-  else if (!validFilters(msg.filters)) invalid = '页面筛选';
+  else if (!validFilters(msg.filters) || (fish && Object.keys(msg.filters ?? {}).length)) invalid = '页面筛选';
   if (invalid) return end(s, '任务的' + invalid + '无效，请检查桌面端设置后重新开始。');
   clearTimeout(s.timeout);
   if (s.checking) return end(s, '收到重复的任务预览，已断开。');
@@ -179,6 +187,10 @@ chrome.runtime.onMessage.addListener((msg, sender, answer) => {
 });
 
 function blocked(u) {
+  if (u.origin === yupao) {
+    if (/^\/(?:login|passport)(?:\/|$)/i.test(u.pathname)) return 'login_required';
+    if (/^\/(?:verify|captcha|security)(?:\/|$)/i.test(u.pathname)) return 'verification_required';
+  }
   if (u.origin !== site) return;
   if (/^\/web\/user\/?$/.test(u.pathname)) return 'login_required';
   if (['/web/passport/zp/security.html', '/web/common/security-check.html'].includes(u.pathname)) {
@@ -186,13 +198,19 @@ function blocked(u) {
   }
 }
 
-function inspect(tab) {
+function inspect(tab, search) {
   if (!tab?.url || tab.url === 'about:blank') return 'loading';
   const u = new URL(tab.url);
-  if (u.origin !== site) throw Error('任务页已离开 BOSS 直聘。');
+  if (u.origin !== (search.path ? yupao : site) || u.username || u.password)
+    throw Error(search.path ? '任务页已离开鱼泡直聘。' : '任务页已离开 BOSS 直聘。');
   const reason = blocked(u);
   if (reason) throw Error(reason);
   if (tab.pendingUrl || tab.status === 'loading') return 'loading';
+  if (search.path) {
+    if (u.pathname !== search.path) return 'home';
+    if ([...u.searchParams.keys()].join(',') !== 'keywords') return 'mismatch';
+    return new URLSearchParams({query:u.searchParams.get('keywords'), city:search.city});
+  }
   if (!/^\/web\/geek\/jobs\/?$/.test(u.pathname)) return 'home';
   return u.searchParams;
 }
@@ -205,6 +223,7 @@ function matches(params, search) {
 }
 
 function mismatchReason(tab, params, search) {
+  if (search.path) return '鱼泡页面的地址、城市、关键词或筛选条件已变化';
   if (!tab.url && tab.status === 'complete' && !tab.pendingUrl) {
     return '无法读取任务页地址，请检查扩展的 BOSS 网站权限';
   }
@@ -230,7 +249,7 @@ async function inspectTask(s, action) {
     const tab = await chrome.tabs.get(s.tabId);
     if (session !== s || s.failed) throw Error('已断开连接。');
     if (s.blocked) throw Error(s.blocked);
-    const params = inspect(tab);
+    const params = inspect(tab, s.search);
     if (s.reloaded) throw Error('任务页已刷新，已停止操作。请重新开始任务。');
     if (!s.documentId || matches(params, s.search)) return { tab, params };
 
@@ -255,9 +274,11 @@ async function search(s, index = s.index) {
   }
   s.index = index + 1;
   const query = queries[index % queries.length];
-  const url = new URL('/web/geek/jobs', site);
-  const next = { query, city: s.task.city, ...(s.task.filters ?? {}) };
-  url.search = new URLSearchParams({ ...next, industry: '', position: '' });
+  const fish = s.task.platform === 'yupao';
+  const path = '/topic/a' + s.task.city + 'c0/';
+  const url = fish ? new URL(path, yupao) : new URL('/web/geek/jobs', site);
+  const next = { query, city: s.task.city, ...(fish ? { path } : s.task.filters ?? {}) };
+  url.search = new URLSearchParams(fish ? { keywords: query } : { ...next, industry: '', position: '' });
   if (!s.tabId) {
     const tab = await chrome.tabs.create({ url: url.href, active: true });
     if (!tab?.id) throw Error('无法创建星使任务页。');
@@ -284,7 +305,7 @@ async function runPage(s, { action, job, opening, backtrack }) {
   const { tab, params } = await inspectTask(s, action);
   if (first && typeof params === 'string') {
     if (params === 'loading' && !tab.url && tab.status === 'complete' && !tab.pendingUrl) {
-      throw Error('无法访问任务页，请允许扩展访问 www.zhipin.com，并检查是否跳转到其他网站。');
+      throw Error('无法访问任务页，请允许扩展访问当前招聘网站，并检查是否跳转到其他网站。');
     }
     return { data: params };
   }
@@ -292,14 +313,14 @@ async function runPage(s, { action, job, opening, backtrack }) {
   const target = { tabId: s.tabId };
   if (!first) target.documentIds = [s.documentId];
   const [response] = await chrome.scripting.executeScript({
-    target, world: 'ISOLATED', func: jobPage,
+    target, world: 'ISOLATED', func: s.search.path ? yupaoPage : jobPage,
     args: [{ action, job: job ?? null, opening: first, search: s.search, personal: true,
       backtrack: action === 'scroll' && backtrack === true }],
   }).catch(() => {
-    throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
+    throw Error('任务页已刷新或无法读取，请检查扩展的网站权限。');
   });
   if (!response?.documentId || (!first && response.documentId !== s.documentId) || !response.result) {
-    throw Error('任务页已刷新或无法读取，请检查扩展的 BOSS 网站权限。');
+    throw Error('任务页已刷新或无法读取，请检查扩展的网站权限。');
   }
   const result = response.result;
   // Pin even an empty list so the next approved search can leave it safely.
@@ -337,5 +358,8 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   const s = session;
   if (!s || id !== s.tabId) return;
   if (change.url) s.blocked ||= blocked(new URL(change.url));
-  if (s.documentId && change.status === 'loading') s.reloaded = true;
+  // Yupao refreshes the embedded address map on each selection. Chrome can
+  // report loading for that subframe. Still target the original top document
+  // by documentId on every injection, including after reading a new card.
+  if (s.documentId && !s.search?.path && change.status === 'loading') s.reloaded = true;
 });

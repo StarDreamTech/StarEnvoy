@@ -17,6 +17,46 @@ pub const CITIES: &[(&str, &str)] = &[
     ("武汉", "101200100"),
     ("西安", "101110100"),
 ];
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Boss,
+    Yupao,
+}
+impl Platform {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Boss => "BOSS 直聘",
+            Self::Yupao => "鱼泡直聘",
+        }
+    }
+    pub fn origin(self) -> &'static str {
+        match self {
+            Self::Boss => "https://www.zhipin.com",
+            Self::Yupao => "https://www.yupao.com",
+        }
+    }
+    pub fn login_url(self) -> &'static str {
+        match self {
+            Self::Boss => "https://www.zhipin.com/web/user/?ka=header-login",
+            Self::Yupao => "https://www.yupao.com/",
+        }
+    }
+}
+const YUPAO_CITIES: &[(&str, &str)] = &[
+    ("全国", "1"),
+    ("北京", "2"),
+    ("上海", "25"),
+    ("广州", "76"),
+    ("深圳", "77"),
+    ("杭州", "383"),
+    ("南京", "220"),
+    ("苏州", "221"),
+    ("成都", "322"),
+    ("武汉", "180"),
+    ("西安", "311"),
+];
 pub const EXP: &[&str] = &[
     "不限",
     "经验不限",
@@ -65,6 +105,7 @@ pub const BLOCKED: &str = "跳过：岗位要求命中";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Options {
+    pub platform: Platform,
     pub city: String,
     pub query: String,
     pub title_keywords: Vec<String>,
@@ -102,6 +143,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            platform: Platform::Boss,
             city: "杭州".into(),
             query: "Python".into(),
             title_keywords: vec!["全栈".into(), "Python".into(), "Python后端".into()],
@@ -301,7 +343,7 @@ impl Options {
     }
 
     pub fn boss_salary_bucket(&self) -> Option<(&'static str, &'static str)> {
-        if !self.use_boss_filters {
+        if self.platform == Platform::Yupao || !self.use_boss_filters {
             return None;
         }
         if self.boss_salary != "自动" {
@@ -366,7 +408,7 @@ impl Options {
     }
 
     pub fn boss_filter_params(&self) -> Vec<(&'static str, String)> {
-        if !self.use_boss_filters {
+        if self.platform == Platform::Yupao || !self.use_boss_filters {
             return vec![];
         }
         let mut out = vec![];
@@ -419,6 +461,9 @@ impl Options {
     }
 
     pub fn boss_filter_summary(&self) -> String {
+        if self.platform == Platform::Yupao {
+            return "按城市和关键词搜索，使用本地筛选".into();
+        }
         if !self.use_boss_filters {
             return "已关闭（仅按网页文本筛选）".into();
         }
@@ -469,7 +514,9 @@ impl Options {
                 .any(|(name, _)| *name == self.boss_salary),
             "BOSS 薪资预筛选项无效"
         );
-        let boss_filter = if !self.use_boss_filters {
+        let boss_filter = if self.platform == Platform::Yupao {
+            "鱼泡直聘 · 按页面月薪在本地筛选".into()
+        } else if !self.use_boss_filters {
             "BOSS 页面预筛：已关闭，仅按网页文本精确筛选".into()
         } else if let Some((label, _)) = self.boss_salary_bucket() {
             let mode = if self.boss_salary == "自动" {
@@ -534,7 +581,11 @@ impl Options {
     }
 
     pub fn city_code(&self) -> Option<&str> {
-        CITIES
+        let cities = match self.platform {
+            Platform::Boss => CITIES,
+            Platform::Yupao => YUPAO_CITIES,
+        };
+        cities
             .iter()
             .find(|(name, _)| *name == self.city)
             .map(|(_, code)| *code)
@@ -554,12 +605,15 @@ impl Options {
         let filters = self.boss_filter_params();
         let mut out = vec![];
         for query in queries {
-            let mut url = Url::parse("https://www.zhipin.com/web/geek/jobs")?;
-            {
+            let city = self.city_code().unwrap();
+            let mut url = Url::parse(self.platform.origin())?;
+            if self.platform == Platform::Yupao {
+                url.set_path(&format!("/topic/a{city}c0/"));
+                url.query_pairs_mut().append_pair("keywords", &query);
+            } else {
+                url.set_path("/web/geek/jobs");
                 let mut pairs = url.query_pairs_mut();
-                pairs
-                    .append_pair("query", &query)
-                    .append_pair("city", self.city_code().unwrap());
+                pairs.append_pair("query", &query).append_pair("city", city);
                 for (k, v) in &filters {
                     pairs.append_pair(k, v);
                 }
@@ -633,11 +687,14 @@ pub struct Detail {
 
 pub fn job_url(link: &str) -> Option<Url> {
     let mut url = Url::parse(link).ok()?;
-    if url.origin().ascii_serialization() != "https://www.zhipin.com"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !JOB_PATH.is_match(url.path())
-    {
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    if origin == Platform::Yupao.origin() {
+        let id = YUPAO_JOB_PATH.captures(url.path())?.get(1)?.as_str();
+        url.set_path(&format!("/zhaogong/{id}.html"));
+    } else if origin != Platform::Boss.origin() || !JOB_PATH.is_match(url.path()) {
         return None;
     }
     url.set_fragment(None);
@@ -645,6 +702,9 @@ pub fn job_url(link: &str) -> Option<Url> {
     Some(url)
 }
 
+static YUPAO_JOB_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^/zhaogong/([1-9][0-9]{0,19})(?:/[a-zA-Z0-9_-]+)?\.html$").unwrap()
+});
 static JOB_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/job_detail/[a-zA-Z0-9_-]+\.html$").unwrap());
 static RANGE: LazyLock<Regex> = LazyLock::new(|| {
@@ -817,7 +877,8 @@ impl Job {
                 self.education
             ));
         }
-        if !opt.company_scales.is_empty()
+        if opt.platform == Platform::Boss
+            && !opt.company_scales.is_empty()
             && opt.company_scales.len() < SCALES.len()
             && !self.company_profile.scale.is_empty()
             && !opt
