@@ -114,13 +114,16 @@
           <h2>
             <svg><use href="#search" /></svg>搜索目标
           </h2>
-          <div class="row target">
-            <label>招聘平台<select name="platform">
-              <option value="boss">BOSS 直聘</option>
-              <option value="yupao">鱼泡直聘</option>
-              <option value="both">双平台同时运行</option>
-            </select></label>
+          <div role="group" aria-label="招聘平台">
+            <input type="hidden" name="platform" value="boss" />
+            <div class="row platforms">
+              <label class="line">BOSS 直聘<span class="toggle"><input id="bossEnabled" type="checkbox" role="switch" /><span></span></span></label>
+              <label class="line">鱼泡直聘<span class="toggle"><input id="yupaoEnabled" type="checkbox" role="switch" /><span></span></span></label>
+            </div>
+          </div>
+          <div class="row">
             <label>工作城市<select name="city"></select></label>
+            <label>求职类型<select name="job_type"></select></label>
           </div>
           <div>
             <label
@@ -220,26 +223,25 @@
               <p id="educationHint"></p>
             </div>
           </div>
-          <div class="bossFilterBox" id="fishFilters" hidden>
-            <strong>鱼泡直聘</strong>
-            <p>按关键词和城市搜索，薪资、学历、经验及排除项在本地筛选。BOSS 页面预筛只对 BOSS 生效。</p>
-            <p>自动沟通只点「免费聊」或「聊一聊」，不会点「发送简历」。遇到扫码或无法确认的回执会停止。</p>
+          <div role="group" aria-labelledby="scaleLabel">
+            <div id="scaleLabel">公司规模 <small>多选，不选则不限</small></div>
+            <div id="scaleChoices" class="row scaleChoices"></div>
           </div>
-          <div class="bossFilterBox" id="bossFilters">
-            <label class="line">
-              <span>联动 BOSS 页面筛选栏</span>
-              <span class="toggle"><input type="checkbox" name="use_boss_filters" /><span></span></span>
-            </label>
-            <div class="row bossSelects">
-              <label>求职类型<select name="job_type"></select></label>
-              <label>BOSS 薪资档位<select name="boss_salary"></select></label>
+          <details class="nativeFilters">
+            <summary>网页筛选 <small id="filterState"></small></summary>
+            <div id="bossFilters">
+              <label class="line">BOSS 直聘<span class="toggle"><input type="checkbox" name="use_boss_filters" aria-label="同步 BOSS 网页筛选" /><span></span></span></label>
+              <label id="bossOverride">薪资档位<select name="boss_salary" aria-label="BOSS 薪资档位"></select></label>
             </div>
-            <div role="group" aria-labelledby="scaleLabel" class="scaleGroup">
-              <div id="scaleLabel">公司规模 <small>多选，不选则不限</small></div>
-              <div id="scaleChoices" class="row scaleChoices"></div>
+            <div id="fishFilters">
+              <label class="line">鱼泡直聘<span class="toggle"><input type="checkbox" name="use_yupao_filters" aria-label="同步鱼泡网页筛选" /><span></span></span></label>
+              <div class="row" id="fishOverrides">
+                <label>薪资档位<select name="yupao_salary" aria-label="鱼泡薪资档位"></select></label>
+                <label>结算方式<select name="yupao_settlement"></select></label>
+              </div>
             </div>
-            <p id="bossFilterHint"></p>
-          </div>
+            <p id="nativeSummary"></p>
+          </details>
           <div role="group" aria-labelledby="roleLabel">
             <div id="roleLabel">按岗位名排除</div>
             <div class="row roleChoices">
@@ -383,7 +385,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.9.0</small>
+        ><small>v2.10.0</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">

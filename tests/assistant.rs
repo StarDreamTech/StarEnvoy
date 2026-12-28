@@ -358,3 +358,31 @@ fn both_sites_share_the_search_order_but_show_independent_limits() {
     assert_eq!(plan["limits_per_platform"]["matched"], 100);
     assert_eq!(plan["limits_per_platform"]["contacted"], 0);
 }
+
+#[test]
+fn native_yupao_preview_and_apply_preserve_boss_and_enforce_ranges() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    let patch = json!({"platform":"both","yupao_salary":"1万-2万","yupao_settlement":"月结","use_yupao_filters":true,"use_boss_filters":false});
+    let plan = cli(dir, &["config", "preview", "-"], json!({"patch":patch}));
+    assert!(plan["yupao_filters"].as_str().unwrap().contains("月结"));
+    cli(
+        dir,
+        &["config", "apply", "-"],
+        json!({"patch":patch,"preview_id":plan["preview_id"]}),
+    );
+    let read = cli(dir, &["config", "get"], Value::Null);
+    assert_eq!(read["filters"]["yupao_salary"], "1万-2万");
+    assert_eq!(read["filters"]["use_boss_filters"], false);
+    for key in ["yupao_salary", "yupao_settlement"] {
+        assert!(
+            !run(
+                dir,
+                &["config", "preview", "-"],
+                &json!({"patch":{(key):"invalid"}}).to_string()
+            )
+            .status
+            .success()
+        );
+    }
+}

@@ -92,6 +92,26 @@ pub const BOSS_SALARIES: &[(&str, &str)] = &[
     ("20-50K", "406"),
     ("50K以上", "407"),
 ];
+// Native URL segments published by the Yupao search menus.
+pub const YUPAO_SALARIES: &[(&str, &str)] = &[
+    ("自动", ""),
+    ("不限", ""),
+    ("3千以下", "0_3000"),
+    ("3千-5千", "3000_5000"),
+    ("5千-1万", "5000_10000"),
+    ("1万-2万", "10000_20000"),
+    ("2万-3万", "20000_30000"),
+    ("3万-4万", "30000_40000"),
+    ("4万-5万", "40000_50000"),
+    ("5万以上", "50000_1"),
+];
+pub const SETTLEMENTS: &[(&str, &str)] = &[
+    ("不限", ""),
+    ("日结", "3005"),
+    ("周结", "3006"),
+    ("月结", "3007"),
+    ("完工结算", "3336"),
+];
 pub const SCALES: &[(&str, &str)] = &[
     ("0-20人", "301"),
     ("20-99人", "302"),
@@ -120,6 +140,9 @@ pub struct Options {
     pub salary_max_enabled: bool,
     pub salary_max: u16,
     pub use_boss_filters: bool,
+    pub use_yupao_filters: bool,
+    pub yupao_salary: String,
+    pub yupao_settlement: String,
     pub boss_salary: String,
     pub job_type: String,
     pub company_scales: Vec<String>,
@@ -158,6 +181,9 @@ impl Default for Options {
             salary_max_enabled: false,
             salary_max: 20,
             use_boss_filters: true,
+            use_yupao_filters: true,
+            yupao_salary: "自动".into(),
+            yupao_settlement: "不限".into(),
             boss_salary: "自动".into(),
             job_type: "不限".into(),
             company_scales: vec![],
@@ -294,6 +320,18 @@ impl Options {
 
     fn validate_salary(&self) -> Result<()> {
         ensure!(
+            YUPAO_SALARIES
+                .iter()
+                .any(|(name, _)| *name == self.yupao_salary),
+            "鱼泡薪资档位无效"
+        );
+        ensure!(
+            SETTLEMENTS
+                .iter()
+                .any(|(name, _)| *name == self.yupao_settlement),
+            "鱼泡结算方式无效"
+        );
+        ensure!(
             matches!(
                 self.salary_mode.as_str(),
                 "最高月薪不低于" | "最低薪资不低于" | "薪资范围包含" | "不限"
@@ -350,65 +388,107 @@ impl Options {
         if self.platform == Platform::Yupao || !self.use_boss_filters {
             return None;
         }
-        if self.boss_salary != "自动" {
-            return BOSS_SALARIES
+        self.salary_band(&self.boss_salary, BOSS_SALARIES, &[0, 3, 5, 10, 20, 50])
+    }
+
+    // A single native band is safe only if every accepted offer intersects it.
+    // Boundary-only overlap is ambiguous on the two sites.
+    fn salary_band(
+        &self,
+        choice: &str,
+        bands: &'static [(&'static str, &'static str)],
+        floors: &[u16],
+    ) -> Option<(&'static str, &'static str)> {
+        if choice != "自动" {
+            return bands
                 .iter()
                 .copied()
-                .find(|(name, code)| *name == self.boss_salary && !code.is_empty());
+                .find(|(name, code)| *name == choice && !code.is_empty());
         }
-        let t = self.salary_k;
-        let m = self.salary_max;
-        match self.salary_mode.as_str() {
-            "不限" => None,
-            "薪资范围包含" => match t {
-                1..=2 => Some(("3K以下", "402")),
-                4 => Some(("3-5K", "403")),
-                6..=9 => Some(("5-10K", "404")),
-                11..=19 => Some(("10-20K", "405")),
-                21..=49 => Some(("20-50K", "406")),
-                51..=200 => Some(("50K以上", "407")),
-                _ => None,
-            },
-            "最低薪资不低于" => {
-                if t >= 50 {
-                    Some(("50K以上", "407"))
-                } else if !self.salary_max_enabled {
-                    None
-                } else if m <= 3 {
-                    Some(("3K以下", "402"))
-                } else if t >= 3 && m <= 5 {
-                    Some(("3-5K", "403"))
-                } else if t >= 5 && m <= 10 {
-                    Some(("5-10K", "404"))
-                } else if t >= 10 && m <= 20 {
-                    Some(("10-20K", "405"))
-                } else if t >= 20 && m <= 50 {
-                    Some(("20-50K", "406"))
-                } else {
-                    None
-                }
+        let target = self.salary_k;
+        let ceiling = if self.salary_max_enabled {
+            self.salary_max
+        } else {
+            u16::MAX
+        };
+        let i = floors.iter().enumerate().position(|(i, &lo)| {
+            let hi = floors.get(i + 1).copied().unwrap_or(u16::MAX);
+            match self.salary_mode.as_str() {
+                "薪资范围包含" => lo < target && target < hi,
+                "最低薪资不低于" => lo <= target && ceiling <= hi,
+                "最高月薪不低于" => lo < target && ceiling <= hi,
+                _ => false,
             }
-            "最高月薪不低于" => {
-                if t > 50 {
-                    Some(("50K以上", "407"))
-                } else if !self.salary_max_enabled {
-                    None
-                } else if m <= 3 {
-                    Some(("3K以下", "402"))
-                } else if t > 3 && m <= 5 {
-                    Some(("3-5K", "403"))
-                } else if t > 5 && m <= 10 {
-                    Some(("5-10K", "404"))
-                } else if t > 10 && m <= 20 {
-                    Some(("10-20K", "405"))
-                } else if t > 20 && m <= 50 {
-                    Some(("20-50K", "406"))
-                } else {
-                    None
-                }
-            }
-            _ => None,
+        })?;
+        bands.get(i + 2).copied()
+    }
+
+    pub fn yupao_salary_bucket(&self) -> Option<(&'static str, &'static str)> {
+        if self.platform == Platform::Boss || !self.use_yupao_filters {
+            return None;
         }
+        self.salary_band(
+            &self.yupao_salary,
+            YUPAO_SALARIES,
+            &[0, 3, 5, 10, 20, 30, 40, 50],
+        )
+    }
+    fn settlement_code(&self) -> &'static str {
+        SETTLEMENTS
+            .iter()
+            .find(|(label, _)| *label == self.yupao_settlement)
+            .map_or("", |(_, code)| *code)
+    }
+    fn yupao_path(&self, city: &str) -> String {
+        let mut path = format!("/topic/a{city}c0/");
+        if self.use_yupao_filters {
+            let payment = self.settlement_code();
+            if !payment.is_empty() {
+                path.push_str(&format!("p_{payment}"));
+            }
+            if let Some((_, code)) = self.yupao_salary_bucket() {
+                path.push_str(&format!("s_{code}"));
+            }
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+        }
+        path
+    }
+
+    pub fn yupao_filters(&self) -> serde_json::Value {
+        if !self.use_yupao_filters || self.platform == Platform::Boss {
+            return serde_json::Value::Null;
+        }
+        serde_json::json!({
+            "salary":self.yupao_salary_bucket().map_or("",|(_,code)|code),
+            "settlement":self.settlement_code(),
+            "education":self.education_limit(), "experience":self.experience_limit(),
+            "scales":self.company_scales, "jobType":self.job_type, "activity":self.hr_activity_mode
+        })
+    }
+    pub fn yupao_filter_summary(&self) -> String {
+        if self.platform == Platform::Boss {
+            return "未启用鱼泡".into();
+        }
+        if !self.use_yupao_filters {
+            return "已关闭网页筛选，仅在本地复核".into();
+        }
+        format!(
+            "网页筛选 · 薪资{} · 结算{} · 学历{} · 经验{} · 求职类型{} · 招聘者{} · 规模{}",
+            self.yupao_salary_bucket()
+                .map_or("不限", |(label, _)| label),
+            self.yupao_settlement,
+            self.education_limit(),
+            self.experience_limit(),
+            self.job_type,
+            self.hr_activity_mode,
+            if self.company_scales.is_empty() {
+                "不限".into()
+            } else {
+                self.company_scales.join("、")
+            }
+        )
     }
 
     pub fn boss_filter_params(&self) -> Vec<(&'static str, String)> {
@@ -466,7 +546,7 @@ impl Options {
 
     pub fn boss_filter_summary(&self) -> String {
         if self.platform == Platform::Yupao {
-            return "按城市和关键词搜索，使用本地筛选".into();
+            return "未启用 BOSS".into();
         }
         if !self.use_boss_filters {
             return "已关闭（仅按网页文本筛选）".into();
@@ -519,7 +599,7 @@ impl Options {
             "BOSS 薪资预筛选项无效"
         );
         let boss_filter = if self.platform == Platform::Yupao {
-            "鱼泡直聘 · 按页面月薪在本地筛选".into()
+            String::new()
         } else if !self.use_boss_filters {
             "BOSS 页面预筛：已关闭，仅按网页文本精确筛选".into()
         } else if let Some((label, _)) = self.boss_salary_bucket() {
@@ -543,6 +623,17 @@ impl Options {
         let mut preview = SalaryPreview {
             summary: self.salary_summary(),
             boss_filter,
+            yupao_filter: if self.platform == Platform::Boss {
+                String::new()
+            } else if !self.use_yupao_filters {
+                "鱼泡网页筛选已关闭".into()
+            } else if let Some((name, _)) = self.yupao_salary_bucket() {
+                format!("鱼泡薪资档位 · {name}")
+            } else if self.salary_mode != "不限" && self.yupao_salary == "自动" {
+                "鱼泡跨档，按实际月薪筛选".into()
+            } else {
+                "鱼泡薪资档位不限".into()
+            },
             ..Default::default()
         };
         if self.salary_mode == "不限" {
@@ -623,7 +714,7 @@ impl Options {
             let city = self.city_code().unwrap();
             let mut url = Url::parse(self.platform.origin())?;
             if self.platform == Platform::Yupao {
-                url.set_path(&format!("/topic/a{city}c0/"));
+                url.set_path(&self.yupao_path(city));
                 url.query_pairs_mut().append_pair("keywords", &query);
             } else {
                 url.set_path("/web/geek/jobs");
@@ -654,6 +745,7 @@ impl Options {
 pub struct SalaryPreview {
     pub summary: String,
     pub boss_filter: String,
+    pub yupao_filter: String,
     pub pass: Vec<String>,
     pub skip: Vec<String>,
 }
@@ -892,8 +984,7 @@ impl Job {
                 self.education
             ));
         }
-        if opt.platform == Platform::Boss
-            && !opt.company_scales.is_empty()
+        if !opt.company_scales.is_empty()
             && opt.company_scales.len() < SCALES.len()
             && !self.company_profile.scale.is_empty()
             && !opt

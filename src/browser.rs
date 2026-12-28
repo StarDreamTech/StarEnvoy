@@ -125,6 +125,7 @@ pub struct Browser {
     id: u64,
     tab: TaskTab,
     security: SecurityVisits,
+    yupao_filters: Value,
 }
 
 impl Browser {
@@ -219,6 +220,7 @@ impl Browser {
             id: 0,
             tab,
             security: SecurityVisits::default(),
+            yupao_filters: Value::Null,
         };
         browser.call("Page.enable", json!({}))?;
         Ok(browser)
@@ -272,6 +274,9 @@ impl Browser {
 }
 
 impl Page for Browser {
+    fn configure(&mut self, opt: &crate::model::Options) {
+        self.yupao_filters = opt.yupao_filters();
+    }
     fn current_search(&self) -> Option<&Url> {
         self.tab.search.as_ref()
     }
@@ -296,7 +301,7 @@ impl Page for Browser {
         let opening = request["action"] == "cards" && request["opening"] == true;
         let script = if url.origin().ascii_serialization() == crate::model::Platform::Yupao.origin()
         {
-            request["search"] = json!({"query":request["search"]["keywords"], "path":url.path()});
+            request["search"] = json!({"query":request["search"]["keywords"], "path":url.path(),"native":self.yupao_filters});
             include_str!("yupao.js")
         } else {
             include_str!("page.js")

@@ -123,6 +123,8 @@ async function previewSalary() {
     salary_max_enabled: !ceiling.disabled,
     salary_max: ceiling.disabled ? 0 : Number(ceiling.value),
     use_boss_filters: useBoss,
+    use_yupao_filters: field('use_yupao_filters').checked,
+    yupao_salary: field('yupao_salary').value || '自动',
     boss_salary: bossSalary,
   };
   ceiling.setCustomValidity(!ceiling.disabled && ceiling.value && values.salary_max <= values.salary_k
@@ -142,11 +144,8 @@ async function previewSalary() {
     const preview = await invoke('preview_salary', { options: values });
     if (key !== lastSalary) return;
     box.append(element('div', preview.summary));
-    if (preview.boss_filter) {
-      const pre = element('div', preview.boss_filter);
-      pre.className = 'bossNote';
-      box.append(pre);
-    }
+    if ($('nativeSummary')) $('nativeSummary').textContent =
+      [preview.boss_filter, preview.yupao_filter].filter(Boolean).join(' · ');
     for (const [label, samples] of [['通过', preview.pass], ['跳过', preview.skip]]) {
       if (!samples.length) continue;
       const row = element('div');
@@ -165,6 +164,8 @@ function sync() {
   const personal = $('personal').checked;
   $('install').hidden = !personal;
   $('login').hidden = personal;
+  $('bossEnabled').checked = !isYupao();
+  $('yupaoEnabled').checked = isYupao() || isBoth();
   $('bossFilters').hidden = isYupao();
   $('sites').hidden = !isBoth();
   $('matchLabel').textContent = isBoth() ? '每个平台匹配上限' : '匹配上限';
@@ -198,26 +199,12 @@ function sync() {
   $('educationHint').textContent = edu === '不限' ? '不按学历筛选。'
     : edu === '本科' ? '保留本科及以下、学历不限，跳过硕士和博士。'
     : '保留' + edu + (edu === '初中及以下' ? '' : '及以下') + '、学历不限的岗位。';
-  const useBoss = field('use_boss_filters').checked;
-  field('job_type').disabled = field('boss_salary').disabled = !useBoss;
-  const activeBoss = [];
-  if (useBoss) {
-    if (field('job_type').value && field('job_type').value !== '不限')
-      activeBoss.push('求职类型：' + field('job_type').value);
-    if (exp && exp !== '不限' && exp !== '10年以上')
-      activeBoss.push(exp === '经验不限' ? '经验不限' : '经验≤' + exp);
-    if (edu && edu !== '不限' && edu !== '博士')
-      activeBoss.push('学历≤' + edu);
-    const pickedScales = [...form.querySelectorAll('input[name="company_scales"]:checked')].map((el) => el.value);
-    const totalScales = form.querySelectorAll('input[name="company_scales"]').length;
-    if (pickedScales.length && pickedScales.length < totalScales)
-      activeBoss.push('规模 ' + pickedScales.length + ' 项');
-  }
-  $('bossFilterHint').textContent = !useBoss
-    ? '已关闭页面预筛，仅读取未过滤列表并按网页文本判断（公司规模仍做本地兜底）。'
-    : activeBoss.length
-      ? '搜索时同步勾选 BOSS 筛选栏（' + activeBoss.join('、') + '，薪资见上方提示），本地规则继续精确复核。'
-      : '当前经验、学历、类型和规模均不限；薪资档位按上方规则决定是否预筛。';
+  const boss = !isYupao() && field('use_boss_filters').checked;
+  const fish = (isYupao() || isBoth()) && field('use_yupao_filters').checked;
+  field('job_type').disabled = !boss && !fish;
+  $('bossOverride').hidden = !boss;
+  $('fishOverrides').hidden = !fish;
+  $('filterState').textContent = boss && fish ? '两站同步' : boss ? '同步 BOSS' : fish ? '同步鱼泡' : '仅本地筛选';
   $('activeHint').textContent = {
     '仅最近活跃': '跳过半年活跃和较久活跃，未标明的保留。',
     '跳过较久活跃': '保留最近活跃、半年活跃和未标明的岗位。',
@@ -255,7 +242,18 @@ function readyState() {
 }
 function updated(event) {
   if (!ready || running) return;
-  if (event.target === $('personal') || event.target === field('platform')) {
+  const togglePlatform = event.target === $('bossEnabled') || event.target === $('yupaoEnabled');
+  if (togglePlatform) {
+    const boss = $('bossEnabled').checked;
+    const fish = $('yupaoEnabled').checked;
+    if (!boss && !fish) {
+      event.target.checked = true;
+      notice('请至少开启一个招聘平台。');
+      return;
+    }
+    field('platform').value = boss && fish ? 'both' : boss ? 'boss' : 'yupao';
+  }
+  if (event.target === $('personal') || togglePlatform) {
     failure = null;
     loginRequired = false;
     switchTab('filters');
@@ -263,7 +261,7 @@ function updated(event) {
   sync();
   if ([
     'city', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact',
-    'use_boss_filters', 'boss_salary', 'job_type', 'company_scales',
+    'use_boss_filters', 'use_yupao_filters', 'yupao_salary', 'yupao_settlement', 'boss_salary', 'job_type', 'company_scales',
     'experiences', 'educations', 'salary_mode', 'salary_k', 'salary_max_enabled', 'salary_max',
   ].includes(event.target.name)) failure = null;
   if (!loginRequired && !failure) readyState();
@@ -825,8 +823,10 @@ function populate(data) {
     for (const name of data.job_types || ['不限', '全职', '兼职']) {
       field('job_type').add(new Option(name, name));
     }
+    for (const name of data.yupao_salaries) field('yupao_salary').add(new Option(name, name));
+    for (const name of data.settlements) field('yupao_settlement').add(new Option(name, name));
     for (const name of data.boss_salaries || ['自动', '不限', '3K以下', '3-5K', '5-10K', '10-20K', '20-50K', '50K以上']) {
-      field('boss_salary').add(new Option(name === '自动' ? '自动（无损匹配）' : name, name));
+      field('boss_salary').add(new Option(name, name));
     }
     const box = $('scaleChoices');
     box.replaceChildren();

@@ -35,6 +35,7 @@ impl std::fmt::Display for SearchBlocked {
 impl std::error::Error for SearchBlocked {}
 
 pub trait Page {
+    fn configure(&mut self, _opt: &Options) {}
     fn current_search(&self) -> Option<&Url> {
         None
     }
@@ -136,8 +137,31 @@ impl<P: Page> Run<'_, P> {
         let mut home_samples = 0;
         let mut empty_samples = 0;
         let mut last = "";
+        let mut step = String::new();
+        let mut repeated = 0;
         for _ in 0..40 {
-            let result = self.action(json!({"action":"cards","opening":opening}))?;
+            let mut result =
+                self.action(json!({"action":"cards","opening":opening,"lastStep":step}))?;
+            if let Some(next) = result["filtering"].as_str() {
+                ensure!(
+                    opening && self.opt.platform == Platform::Yupao,
+                    "网页筛选状态异常"
+                );
+                if next == step {
+                    repeated += 1;
+                    ensure!(repeated < 6, "鱼泡未确认筛选项「{next}」，已停止该平台");
+                } else {
+                    repeated = 0;
+                    step = next.to_string();
+                    self.status(format!("同步鱼泡筛选 · {step}"));
+                }
+                self.wait(500)?;
+                continue;
+            }
+            if let Some(report) = result["yupaoReport"].as_str() {
+                self.log(format!("鱼泡网页筛选 · {report}"));
+                result = result["rows"].take();
+            }
             if result.is_array() {
                 let cards: Vec<Job> =
                     serde_json::from_value(result).context("岗位字段格式发生变化")?;
@@ -458,6 +482,7 @@ impl<P: Page> Run<'_, P> {
     }
     fn execute_prepared(&mut self) -> Result<String> {
         let mut urls = self.opt.urls()?;
+        self.page.configure(self.opt);
         // Reconnecting binds this run to the exact failed search, even if it
         // was a later keyword. Never navigate or enable contact in this mode.
         let current = self.page.current_search();
@@ -493,7 +518,11 @@ impl<P: Page> Run<'_, P> {
         self.log(format!(
             "{} · {}",
             self.opt.platform.name(),
-            self.opt.boss_filter_summary()
+            if self.opt.platform == Platform::Yupao {
+                self.opt.yupao_filter_summary()
+            } else {
+                self.opt.boss_filter_summary()
+            }
         ));
         let mut budgets = vec![self.opt.max_scrolls; urls.len()];
         let mut passes = 0;

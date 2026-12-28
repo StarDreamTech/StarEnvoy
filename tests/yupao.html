@@ -99,6 +99,60 @@ try {
   alert.textContent = '请扫码';
   check(read('outcome',job).error,'QR code');
   alert.remove();
+  const announce = document.createElement('p');
+  announce.id='__next-route-announcer__';
+  announce.setAttribute('role','alert');
+  announce.style.cssText='position:absolute;width:1px;height:1px;overflow:hidden;';
+  document.body.append(announce);
+  const toolbar=document.createElement('div');
+  document.body.prepend(toolbar);
+  function menu(name, items, selected=[]) {
+    const g = document.createElement('div');
+    g.innerHTML = '<span><span>'+name+'</span></span><span></span><div hidden></div>';
+    for(const text of ['不限',...items]){
+      const opt=document.createElement('div');
+      opt.innerHTML='<div>'+text+'</div>';
+      opt.onclick=()=>{
+        const check=opt.querySelector('i');
+        if(check) check.remove(); else opt.insertAdjacentHTML('beforeend','<i class="yp-gou"></i>');
+      };
+      if(selected.includes(text)) opt.click();
+      g.lastChild.append(opt);
+    }
+    toolbar.append(g);
+    return g;
+  }
+  menu('学历要求',['初中及以下','中专','高中','大专','本科','硕士','博士']);
+  menu('经验要求',['经验不限','应届生','1年以内','1-3年','3-5年','5-10年']);
+  menu('公司规模',['20-99人','100-499人']);
+  menu('招聘者活跃状态',['在线','今日活跃','3日内活跃','30日内活跃','半年内活跃']);
+  menu('求职类型',['全职','兼职']);
+  toolbar.insertAdjacentHTML('beforeend','<span>清空筛选条件</span>');
+  const native={salary:'',settlement:'',education:'本科',experience:'1-3年',scales:['20-99人'],activity:'仅最近活跃',jobType:'全职'};
+  const nativeSearch={...search,native};
+  const opening=(lastStep='')=>read('cards',null,{search:nativeSearch,opening:true,lastStep});
+  const selectedNames=()=>[...toolbar.querySelectorAll('i')].map(n=>n.parentNode.textContent);
+  let result=opening();
+  check(result.data.filtering && selectedNames().length===1,'only one option per step');
+  for(let i=0;i<24 && result.data?.filtering;i++) result=opening(result.data.filtering);
+  check(result.data?.rows?.length===1 && result.data.yupaoReport.includes('学历要求'),'read after confirmed menus');
+  check(selectedNames().join(',')==='初中及以下,中专,高中,大专,本科,经验不限,应届生,1年以内,1-3年,20-99人,30日内活跃,全职','upper limits and independent selects');
+  check(opening().data.rows.length===1,'repeat checks never deselect');
+  const selectedOption=toolbar.querySelector('i').parentElement;
+  selectedOption.click();
+  check(read('contact',job,{search:nativeSearch}).error && chats===0,'cannot contact after manual filter change');
+  selectedOption.click();
+  const pay=menu('薪资待遇',['5千-1万','1万-2万'],['1万-2万']);
+  menu('结算方式',['日结','月结'],['月结']);
+  const filtered=new URL('https://www.yupao.com/topic/a25c0/p_3007s_10000_20000/?keywords=Python');
+  const request={action:'cards',opening:true,search:{...search,path:filtered.pathname,native:{...native,salary:'10000_20000',settlement:'3007'}}};
+  check(pageAt(filtered)(request).data.rows.length===1,'native salary + settlement');
+  pay.querySelector('i').parentElement.click();
+  check(pageAt(filtered)(request).error,'URL alone does not confirm a requested salary');
+  toolbar.remove();
+  announce.style.width='66px';
+  check(contact()==='missing','a visible alert still blocks');
+  announce.style.width='1px';
   check(chats === 0 && resumes === 0,'no accidental click');
   check(contact() === 'clicked' && chats === 1 && resumes === 0,'only free chat');
   check(read('outcome',job).data === 'waiting','click is not confirmation');

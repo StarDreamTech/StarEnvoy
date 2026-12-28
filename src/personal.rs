@@ -219,6 +219,9 @@ impl<'a> Personal<'a> {
             "platform":opt.platform,"city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "filters":filters,
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
+        if opt.platform != Platform::Boss && opt.use_yupao_filters {
+            hello["yupaoFilters"] = opt.yupao_filters();
+        }
         if both {
             hello["yupaoCity"] = json!(opt.on(Platform::Yupao).city_code());
         }

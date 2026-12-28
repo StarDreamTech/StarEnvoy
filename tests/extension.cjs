@@ -709,3 +709,41 @@ test('dual collection cannot contact, accept a third site or ambiguous city',asy
   const other=await dualFixture();
   assert.match((await other.command('elsewhere','cards')).error,/未授权/);
 });
+
+const native = {salary:'10000_20000',settlement:'3007',education:'本科',experience:'3-5年',
+  scales:['20-99人'],activity:'仅最近活跃',jobType:'全职'};
+test('Yupao encodes only native filters and preserves the selection across keywords',async()=>{
+  const f=fixture();
+  await f.ready({...yupaoTask,yupaoFilters:native});
+  assert.equal(new URL(f.urls[0]).pathname, '/topic/a25c0/p_3007s_10000_20000/');
+  await f.receive({action:'search'});
+  assert.equal(new URL(f.urls[1]).pathname,new URL(f.urls[0]).pathname);
+  assert.deepEqual((await f.receive(cards)).data,[]);
+  f.tab.url=f.tab.url.replace('p_3007','p_3006');
+  assert.ok((await f.receive({action:'select'})).error);
+});
+test('Yupao menu configuration rejects unknown values, paths and cross-site payloads',async()=>{
+  for(const patch of [{salary:'405'},{salary:'10000_20000/..'},{settlement:3007},{scales:['100']},
+    {scale:'99'},{education:'研究员'},{jobType:'1901'},{experience:'all'},{activity:true}]) {
+    const f=fixture();
+    assert.ok((await f.start({...yupaoTask,yupaoFilters:{...native,...patch}})).error);
+    assert.equal(f.urls.length,0);
+  }
+  assert.ok((await fixture().start({...hello,yupaoFilters:native})).error);
+});
+test('Yupao native selection locks the document and blocks unrelated actions until ready', async()=>{
+  for(const action of ['scroll','search','contact','cards']) {
+    const f=fixture();
+    await f.start({...yupaoTask,contacts:1,yupaoFilters:native});
+    f.popup('authorize');
+    await f.receive({action:'search'});
+    f.tab.cards={filtering:'学历要求'};
+    assert.equal((await f.receive(cards)).data.filtering,'学历要求');
+    if(action==='cards'){
+      f.tab.cards={yupaoReport:'学历要求',rows:[]};
+      assert.ok((await f.receive(cards)).data.rows);
+      assert.ok((await f.receive({action:'scroll'})).data);
+    }else assert.ok((await f.receive({action})).error);
+    assert.ok(!f.actions.includes('contact'));
+  }
+});

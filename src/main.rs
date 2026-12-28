@@ -45,6 +45,8 @@ fn initial(app: State<App>) -> Reply<Value> {
         "experiences":EXP,
         "educations":EDU,
         "job_types":JOB_TYPES.iter().map(|p|p.0).collect::<Vec<_>>(),
+        "yupao_salaries":YUPAO_SALARIES.iter().map(|p|p.0).collect::<Vec<_>>(),
+        "settlements":SETTLEMENTS.iter().map(|p|p.0).collect::<Vec<_>>(),
         "boss_salaries":BOSS_SALARIES.iter().map(|p|p.0).collect::<Vec<_>>(),
         "scales":SCALES.iter().map(|p|p.0).collect::<Vec<_>>(),
     }))

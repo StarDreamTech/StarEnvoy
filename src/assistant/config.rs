@@ -1,5 +1,7 @@
 use crate::{
-    model::{BOSS_SALARIES, CITIES, EDU, EXP, JOB_TYPES, Options, SCALES},
+    model::{
+        BOSS_SALARIES, CITIES, EDU, EXP, JOB_TYPES, Options, SCALES, SETTLEMENTS, YUPAO_SALARIES,
+    },
     store::Store,
 };
 use anyhow::{Context, Result, ensure};
@@ -55,10 +57,13 @@ pub fn schema() -> Value {
         "salary_k":number("目标月薪，单位 K",200),
         "salary_max_enabled":toggle("启用最高月薪排除线"),
         "salary_max":number("最高月薪达到该值就跳过，需高于目标，单位 K",200),
+        "use_yupao_filters":toggle("同步鱼泡网页筛选，保留本地精筛"),
+        "yupao_salary":choices("鱼泡原生单选档位，自动时只选可覆盖目标的档位", &YUPAO_SALARIES.iter().map(|p|p.0).collect::<Vec<_>>()),
+        "yupao_settlement":choices("鱼泡结算方式，默认不限",&SETTLEMENTS.iter().map(|p|p.0).collect::<Vec<_>>()),
         "use_boss_filters":toggle("联动 BOSS 搜索页原生筛选栏（求职类型、薪资档位、经验、学历、公司规模），同时保留星使本地文本精筛"),
         "boss_salary":choices("BOSS 页面薪资预筛档位。自动表示仅在单一档位能无损覆盖目标时才勾选，避免漏掉高薪岗", &BOSS_SALARIES.iter().map(|p| p.0).collect::<Vec<_>>()),
-        "job_type":choices("BOSS 页面求职类型预筛", &JOB_TYPES.iter().map(|p| p.0).collect::<Vec<_>>()),
-        "company_scales":multi_choices("BOSS 页面公司规模多选预筛，空数组表示不限", &SCALES.iter().map(|p| p.0).collect::<Vec<_>>()),
+        "job_type":choices("求职类型，按网站可用选项同步", &JOB_TYPES.iter().map(|p| p.0).collect::<Vec<_>>()),
+        "company_scales":multi_choices("网站公司规模多选预筛，空数组表示不限", &SCALES.iter().map(|p| p.0).collect::<Vec<_>>()),
         "experiences":level("本人经验档位。经验不限仅接受无经验要求，不限表示不过滤", EXP),
         "educations":level("本人最高学历，接受该档及以下或学历不限", EDU),
         "skip_headhunters":toggle("跳过猎头"),
@@ -172,6 +177,7 @@ fn describe(opt: &Options) -> Value {
     let mut result = json!({
         "filters":visible(opt),
         "boss_filters":opt.boss_filter_summary(),
+        "yupao_filters":opt.yupao_filter_summary(),
         "auto_contact":opt.auto_contact,
         "personal_browser":opt.personal_browser
     });

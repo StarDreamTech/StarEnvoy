@@ -35,6 +35,23 @@ function validFilters(filters) {
   }
   return true;
 }
+const yupaoRules = {
+  salary: ['', '0_3000', '3000_5000', '5000_10000', '10000_20000', '20000_30000', '30000_40000', '40000_50000', '50000_1'],
+  settlement: ['', '3005', '3006', '3007', '3336'],
+  education: ['不限', '初中及以下', '中专/中技', '高中', '大专', '本科', '硕士', '博士'],
+  experience: ['不限', '经验不限', '在校/应届', '1年以内', '1-3年', '3-5年', '5-10年', '10年以上'],
+  activity: ['不限', '仅最近活跃', '跳过较久活跃'],
+  jobType: ['不限', '全职', '兼职'],
+  scales: ['0-20人', '20-99人', '100-499人', '500-999人', '1000-9999人', '10000人以上'],
+};
+function validYupaoFilters(f) {
+  return f && typeof f === 'object' && !Array.isArray(f)
+    && Object.keys(f).length === Object.keys(yupaoRules).length
+    && Object.entries(yupaoRules).every(([k, choices]) => k === 'scales'
+      ? Array.isArray(f[k]) && f[k].length <= choices.length && new Set(f[k]).size === f[k].length &&
+        f[k].every(v => choices.includes(v))
+      : choices.includes(f[k]));
+}
 let session;
 
 // A native messaging port keeps the MV3 worker available while Chrome runs.
@@ -141,6 +158,7 @@ async function preview(s, msg) {
            (!msg.contacts && (msg.passes ?? 1) !== 1)) invalid = '搜索轮数';
   else if (!Number.isInteger(msg.interval) || msg.interval < 3 || msg.interval > 300) invalid = '沟通间隔';
   else if (!validFilters(msg.filters) || (fish && Object.keys(msg.filters ?? {}).length)) invalid = '页面筛选';
+  else if (msg.yupaoFilters !== undefined && ((!fish && !both) || !validYupaoFilters(msg.yupaoFilters))) invalid = '鱼泡筛选';
   if (invalid) return end(s, '任务的' + invalid + '无效，请检查桌面端设置后重新开始。');
   clearTimeout(s.timeout);
   if (s.checking) return end(s, '收到重复的任务预览，已断开。');
@@ -280,15 +298,18 @@ async function inspectTask(s, action) {
 
 async function search(s, index = s.index) {
   const { queries, passes = 1 } = s.task;
+  if (s.filtering) throw Error('鱼泡筛选尚未完成。');
   if (!Number.isSafeInteger(index) || index < s.index || index >= queries.length * passes) {
     throw Error('没有更多已授权的搜索词。');
   }
   s.index = index + 1;
   const query = queries[index % queries.length];
   const fish = s.task.platform === 'yupao';
-  const path = '/topic/a' + s.task.city + 'c0/';
+  const native = fish && s.task.yupaoFilters;
+  const segment = (native?.settlement ? 'p_' + native.settlement : '') + (native?.salary ? 's_' + native.salary : '');
+  const path = '/topic/a' + s.task.city + 'c0/' + (segment ? segment + '/' : '');
   const url = fish ? new URL(path, yupao) : new URL('/web/geek/jobs', site);
-  const next = { query, city: s.task.city, ...(fish ? { path } : s.task.filters ?? {}) };
+  const next = { query, city: s.task.city, ...(fish ? { path, ...(native ? { native } : {}) } : s.task.filters ?? {}) };
   url.search = new URLSearchParams(fish ? { keywords: query } : { ...next, industry: '', position: '' });
   if (!s.tabId) {
     const tab = await chrome.tabs.create({ url: url.href, active: true });
@@ -300,11 +321,12 @@ async function search(s, index = s.index) {
     s.documentId = null;
     await chrome.tabs.update(s.tabId, { url: url.href });
   }
+  s.filtering = false;
   s.search = next;
   return { data: true };
 }
 
-async function runPage(s, { action, job, opening, backtrack }) {
+async function runPage(s, { action, job, opening, backtrack, lastStep }) {
   const allowed = ['cards', 'scroll', 'select', 'detail'];
   if (s.task.contacts) allowed.push('contact', 'outcome');
   if (!s.search || !allowed.includes(action)) throw Error('操作未授权。');
@@ -312,6 +334,7 @@ async function runPage(s, { action, job, opening, backtrack }) {
     throw Error('已达本次沟通限制。');
   }
   const first = !s.documentId && action === 'cards' && opening === true;
+  if (s.filtering && (action !== 'cards' || !opening)) throw Error('鱼泡网页筛选尚未完成。');
   if (!first && !s.documentId) throw Error('请先确认岗位列表。');
   const { tab, params } = await inspectTask(s, action);
   if (first && typeof params === 'string') {
@@ -325,7 +348,7 @@ async function runPage(s, { action, job, opening, backtrack }) {
   if (!first) target.documentIds = [s.documentId];
   const [response] = await chrome.scripting.executeScript({
     target, world: 'ISOLATED', func: s.search.path ? yupaoPage : jobPage,
-    args: [{ action, job: job ?? null, opening: first, search: s.search, personal: true,
+    args: [{ action, job: job ?? null, opening: first || !!s.filtering, lastStep, search: s.search, personal: true,
       backtrack: action === 'scroll' && backtrack === true }],
   }).catch(() => {
     throw Error('任务页已刷新或无法读取，请检查扩展的网站权限。');
@@ -335,8 +358,14 @@ async function runPage(s, { action, job, opening, backtrack }) {
   }
   const result = response.result;
   // Pin even an empty list so the next approved search can leave it safely.
-  if (first && (Array.isArray(result.data) || result.data === 'empty_list')) {
-    s.documentId = response.documentId;
+  if (first || s.filtering) {
+    if (result.data?.filtering && s.search.native) {
+      s.documentId = response.documentId;
+      s.filtering = true;
+    } else if (Array.isArray(result.data) || Array.isArray(result.data?.rows) || result.data === 'empty_list') {
+      s.documentId = response.documentId;
+      s.filtering = false;
+    }
   }
   if (action === 'contact' && result.data === 'clicked') {
     s.pending = true;

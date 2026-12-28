@@ -1857,3 +1857,77 @@ fn per_platform_archive_does_not_mix_search_words() {
     assert_eq!(items["items"][0]["query"], "Python");
     assert_eq!(items["items"][1]["query"], "全栈");
 }
+
+#[test]
+fn native_yupao_bands_and_settlements_are_scoped_and_roundtrip() {
+    let mut o = Options {
+        platform: Platform::Both,
+        city: "上海".into(),
+        salary_mode: "最高月薪不低于".into(),
+        salary_k: 10,
+        salary_max_enabled: true,
+        salary_max: 23,
+        ..options()
+    };
+    assert!(o.yupao_salary_bucket().is_none());
+    for pay in ["8千-1.2万/月", "1.2-2.2万/月"] {
+        let mut j = job("test");
+        j.salary = pay.into();
+        assert_eq!(j.reject(&o), None);
+    }
+    o.yupao_settlement = "月结".into();
+    let boss = o.on(Platform::Boss);
+    assert!(boss.yupao_filters().is_null());
+    assert!(!boss.urls().unwrap()[0].1.path().contains("p_"));
+    o.platform = Platform::Yupao;
+    assert_eq!(o.urls().unwrap()[0].1.path(), "/topic/a25c0/p_3007/");
+    o.salary_k = 11;
+    o.salary_max = 20;
+    assert_eq!(
+        o.urls().unwrap()[0].1.path(),
+        "/topic/a25c0/p_3007s_10000_20000/"
+    );
+    for (label, code) in &YUPAO_SALARIES[2..] {
+        o.yupao_salary = label.to_string();
+        assert_eq!(o.yupao_filters()["salary"], *code);
+        assert!(
+            o.urls().unwrap()[0]
+                .1
+                .path()
+                .ends_with(&format!("s_{code}/"))
+        );
+    }
+    o.use_yupao_filters = false;
+    assert_eq!(o.urls().unwrap()[0].1.path(), "/topic/a25c0/");
+    assert!(o.yupao_filters().is_null());
+    o.yupao_salary = "../".into();
+    assert!(o.urls().is_err());
+}
+#[test]
+fn automatic_yupao_salary_never_selects_an_uncovered_band() {
+    let mut opt = Options {
+        platform: Platform::Yupao,
+        salary_max_enabled: true,
+        ..options()
+    };
+    for mode in ["薪资范围包含", "最低薪资不低于", "最高月薪不低于"] {
+        opt.salary_mode = mode.into();
+        for target in 1..=60 {
+            opt.salary_k = target;
+            for top in target + 1..=61 {
+                opt.salary_max = top;
+                if let Some((_, code)) = opt.yupao_salary_bucket() {
+                    let (lo, hi) = code.split_once('_').unwrap();
+                    let l = lo.parse::<u32>().unwrap() / 1000;
+                    let h = if hi == "1" {
+                        201
+                    } else {
+                        hi.parse::<u32>().unwrap() / 1000
+                    };
+                    assert!(l <= target as u32 && (target as u32) < h);
+                    assert!(mode == "薪资范围包含" || top as u32 <= h);
+                }
+            }
+        }
+    }
+}
