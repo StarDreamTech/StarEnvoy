@@ -55,6 +55,10 @@ pub struct Stats {
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
+    Platform {
+        platform: Platform,
+        event: Box<Event>,
+    },
     Pairing,
     ManualApproval,
     Status(String),
@@ -263,7 +267,7 @@ impl<P: Page> Run<'_, P> {
         self.check()?;
         self.store.begin_contact(job, self.opt)?;
         if self.stop.load(Ordering::SeqCst) {
-            self.store.finish_contact(None)?;
+            self.store.finish_contact(self.opt.platform, None)?;
             bail!("用户已停止")
         }
         let reply = self.page.action(json!({"action":"contact","job":job}));
@@ -271,7 +275,7 @@ impl<P: Page> Run<'_, P> {
         let result = match reply {
             Err(e) if e.is::<LoginRequired>() || e.is::<SearchBlocked>() => {
                 // The page guard ran before the click, so there is no attempt to deduplicate.
-                self.store.finish_contact(None)?;
+                self.store.finish_contact(self.opt.platform, None)?;
                 return Err(e);
             }
             Ok(v) if v == "clicked" => self.receipt(job),
@@ -292,7 +296,7 @@ impl<P: Page> Run<'_, P> {
         job.status = status.into();
         let r = matches!(status, NEW | OLD | UNKNOWN).then(|| Record::new(job, self.opt));
         self.store
-            .finish_contact(r.as_ref())
+            .finish_contact(self.opt.platform, r.as_ref())
             .context("保存沟通结果失败，请人工核实")?;
         if let Err(e) = result
             && (e.is::<LoginRequired>() || e.is::<SearchBlocked>())
@@ -449,6 +453,10 @@ impl<P: Page> Run<'_, P> {
     }
 
     pub fn execute(&mut self) -> Result<String> {
+        recover(self.store, self.emit)?;
+        self.execute_prepared()
+    }
+    fn execute_prepared(&mut self) -> Result<String> {
         let mut urls = self.opt.urls()?;
         // Reconnecting binds this run to the exact failed search, even if it
         // was a later keyword. Never navigate or enable contact in this mode.
@@ -459,9 +467,6 @@ impl<P: Page> Run<'_, P> {
             ensure!(!urls.is_empty(), "搜索条件已更改，请重新开始采集");
         }
         let current = current.is_some();
-        if self.store.recover()? {
-            self.log("上次中断的沟通已记为待核实，该岗位不会自动重发".into())
-        }
         let (known, invalid) = self.store.contacted()?;
         if invalid > 0 {
             self.log(format!("有 {invalid} 条记录无法解析"));
@@ -656,4 +661,92 @@ impl<P: Page> Run<'_, P> {
             self.stats.matched, self.stats.contacted
         ))
     }
+}
+
+fn recover(store: &Store, emit: &dyn Fn(Event)) -> Result<()> {
+    if store.recover()? {
+        emit(Event::Log(
+            "上次中断的沟通已记为待核实，不会自动重发".into(),
+        ));
+    }
+    Ok(())
+}
+
+// Hold the outer task lock for the lifetime of BOTH workers. No worker may
+// recover another's live intent, even if one platform starts much later.
+pub fn run_both<P: Page + Send>(
+    pages: [Result<P>; 2],
+    opt: &Options,
+    store: &Store,
+    stop: &AtomicBool,
+    emit: &(impl Fn(Event) + Sync),
+) -> Result<String> {
+    ensure!(opt.platform == Platform::Both, "双平台任务未启用");
+    recover(store, emit)?;
+    let one = |platform: Platform, page: Result<P>| {
+        let options = opt.on(platform);
+        let forward = |event| {
+            emit(Event::Platform {
+                platform,
+                event: Box::new(event),
+            })
+        };
+        let mut stats = Stats::default();
+        let result = page.and_then(|page| {
+            let mut run = Run {
+                page,
+                opt: &options,
+                store,
+                stop,
+                emit: &forward,
+                stats,
+            };
+            let result = run.execute_prepared();
+            stats = run.stats;
+            result
+        });
+        let error = result.is_err() && !stop.load(Ordering::SeqCst);
+        forward(Event::Stats(stats));
+        let login_required = result.as_ref().is_err_and(|e| e.is::<LoginRequired>());
+        let message = match result {
+            Ok(msg) => msg,
+            Err(e) => format!("{e:#}"),
+        };
+        forward(Event::Finished {
+            message,
+            error,
+            login_required,
+            resume_query: None,
+        });
+        (stats, error)
+    };
+    let [boss, yupao] = pages;
+    let ((b, be), (y, ye)) = thread::scope(|scope| {
+        let first = scope.spawn(|| one(Platform::Boss, boss));
+        let second = one(Platform::Yupao, yupao);
+        (first.join().expect("BOSS worker panicked"), second)
+    });
+    if stop.load(Ordering::SeqCst) {
+        bail!("用户已停止");
+    }
+    let progress = |s: Stats, failed: bool| {
+        let (count, goal) = if opt.auto_contact {
+            (s.contacted, opt.max_contacts)
+        } else {
+            (s.matched, opt.max_results)
+        };
+        format!("{count}/{goal}{}", if failed { "（中止）" } else { "" })
+    };
+    let message = format!(
+        "{} · BOSS {}，鱼泡 {}",
+        if opt.auto_contact {
+            "新沟通"
+        } else {
+            "已匹配"
+        },
+        progress(b, be),
+        progress(y, ye)
+    );
+    ensure!(!be && !ye, "{message}，请查看采集日志");
+    Ok(message)
 }

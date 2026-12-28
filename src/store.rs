@@ -111,7 +111,11 @@ impl HistoryCache {
     }
 }
 
+// Both platform threads share one JSONL. Never expose a partial line to the
+// other worker when it reads the initial deduplication set.
+static HISTORY_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn scan(path: &Path, mut visit: impl FnMut(Record)) -> Result<usize> {
+    let _guard = HISTORY_IO.lock().unwrap_or_else(|e| e.into_inner());
     let f = match File::open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
         res => res.context("无法打开沟通记录")?,
@@ -208,6 +212,7 @@ impl Store {
     }
 
     pub fn append(&self, r: &Record) -> Result<()> {
+        let _guard = HISTORY_IO.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = OpenOptions::new()
             .create(true)
             .read(true)
@@ -251,27 +256,42 @@ impl Store {
         Ok((add.len(), invalid))
     }
 
+    fn pending(platform: Platform) -> &'static str {
+        // Keep the legacy pending.json (including previous Yupao attempts)
+        // recoverable even when upgrading directly into dual mode.
+        match platform {
+            Platform::Boss => "pending.json",
+            Platform::Yupao => "pending-yupao.json",
+            Platform::Both => unreachable!("pending intent requires a single platform"),
+        }
+    }
+
     // Persist intent before the irreversible click. A crash must never trigger an automatic retry.
     pub fn begin_contact(&self, job: &Job, opt: &Options) -> Result<()> {
         let mut r = Record::new(job, opt);
         r.job.status = UNKNOWN.into();
-        self.write_json("pending.json", &r)
+        self.write_json(Self::pending(opt.platform), &r)
     }
-    pub fn finish_contact(&self, result: Option<&Record>) -> Result<()> {
+    pub fn finish_contact(&self, platform: Platform, result: Option<&Record>) -> Result<()> {
         if let Some(r) = result {
             self.append(r)?;
         }
-        fs::remove_file(self.0.join("pending.json"))?;
+        fs::remove_file(self.0.join(Self::pending(platform)))?;
         Ok(())
     }
     pub fn recover(&self) -> Result<bool> {
-        let path = self.0.join("pending.json");
+        let boss = self.recover_one(Platform::Boss)?;
+        let yupao = self.recover_one(Platform::Yupao)?;
+        Ok(boss || yupao)
+    }
+    fn recover_one(&self, platform: Platform) -> Result<bool> {
+        let path = self.0.join(Self::pending(platform));
         if !path.try_exists()? {
             return Ok(false);
         }
         let pending: Record = serde_json::from_reader(File::open(path)?)?;
         let found = self.contacted()?.0.contains(&pending.job.key());
-        self.finish_contact((!found).then_some(&pending))?;
+        self.finish_contact(platform, (!found).then_some(&pending))?;
         Ok(!found)
     }
 }

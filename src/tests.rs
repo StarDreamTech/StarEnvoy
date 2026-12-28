@@ -1718,3 +1718,142 @@ fn yupao_job_identity_is_scoped_to_a_valid_public_link() {
     assert_eq!(s.contacted, 1);
     assert_eq!(a.iter().filter(|v| *v == "contact").count(), 1);
 }
+
+fn batch(platform: Platform, n: usize) -> MockPage<'static> {
+    MockPage {
+        jobs: (1..=n)
+            .map(|i| {
+                let mut j = job(&i.to_string());
+                if platform == Platform::Yupao {
+                    j.link = format!("https://www.yupao.com/zhaogong/{i}.html");
+                }
+                j
+            })
+            .collect(),
+        ..MockPage::default()
+    }
+}
+
+#[test]
+fn both_run_concurrently_with_two_independent_hundreds_and_one_archive() {
+    let (_tmp, store) = temp();
+    let opt = Options {
+        platform: Platform::Both,
+        max_contacts: 100,
+        max_results: 150,
+        ..options()
+    };
+    let stop = AtomicBool::new(false);
+    let archive = std::sync::Mutex::new(crate::archive::Archive::begin(&store, &opt).unwrap());
+    let pages = [Platform::Boss, Platform::Yupao].map(|p| Ok(batch(p, 105)));
+    let result = run_both(pages, &opt, &store, &stop, &|event| {
+        archive.lock().unwrap().record(&event).unwrap()
+    })
+    .unwrap();
+    assert!(result.contains("BOSS 100/100，鱼泡 100/100"));
+    assert!(!store.recover().unwrap());
+    assert_eq!(store.contacted().unwrap().0.len(), 200);
+    let h = store.history().unwrap();
+    assert_eq!(h.invalid, 0);
+    for name in ["boss", "yupao"] {
+        assert_eq!(
+            h.records
+                .iter()
+                .filter(|r| r.search["platform"] == name && r.job.status == NEW)
+                .count(),
+            100
+        );
+    }
+    let summary = crate::archive::read(&store, "summary", json!({})).unwrap();
+    assert_eq!(summary["contacted"], 200);
+    for site in ["boss", "yupao"] {
+        assert_eq!(summary["by_platform"][site]["contacted"], 100);
+    }
+}
+
+#[test]
+fn a_blocked_or_exhausted_platform_cannot_borrow_or_cancel_the_other_budget() {
+    for problem in ["navigate", "limited", "unknown", "empty"] {
+        let (_tmp, store) = temp();
+        let opt = Options {
+            platform: Platform::Both,
+            max_contacts: 3,
+            ..options()
+        };
+        let mut boss = batch(Platform::Boss, 4);
+        match problem {
+            "navigate" => boss.login_at = Some("navigate"),
+            "limited" => boss.button = "limit",
+            "unknown" => boss.outcome = "waiting",
+            _ => boss.jobs.clear(),
+        }
+        let other = batch(Platform::Yupao, 7);
+        let result = run_both(
+            [Ok(boss), Ok(other)],
+            &opt,
+            &store,
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        assert_eq!(result.is_err(), problem != "empty", "{problem} {result:?}");
+        let history = store.history().unwrap();
+        assert_eq!(
+            history
+                .records
+                .iter()
+                .filter(|r| r.job.status == NEW && r.search["platform"] == "yupao")
+                .count(),
+            3
+        );
+        assert_eq!(
+            history
+                .records
+                .iter()
+                .filter(|r| r.job.status == UNKNOWN)
+                .count(),
+            usize::from(problem == "unknown")
+        );
+    }
+}
+
+#[test]
+fn two_pending_intents_can_be_recovered_without_resending_or_overwriting() {
+    let (_tmp, store) = temp();
+    for site in [Platform::Boss, Platform::Yupao] {
+        store
+            .begin_contact(&batch(site, 1).jobs[0], &options().on(site))
+            .unwrap();
+    }
+    assert!(store.recover().unwrap());
+    assert!(!store.recover().unwrap());
+    assert_eq!(store.contacted().unwrap().0.len(), 2);
+    let opt = options().on(Platform::Both);
+    let cases = [Platform::Boss, Platform::Yupao].map(|p| Ok(batch(p, 1)));
+    run_both(cases, &opt, &store, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(store.history().unwrap().records.len(), 2);
+}
+
+#[test]
+fn per_platform_archive_does_not_mix_search_words() {
+    let (_tmp, store) = temp();
+    let opt = options().on(Platform::Both);
+    let mut archive = crate::archive::Archive::begin(&store, &opt).unwrap();
+    let mut send = |platform, event| {
+        archive
+            .record(&Event::Platform {
+                platform,
+                event: Box::new(event),
+            })
+            .unwrap()
+    };
+    send(Platform::Boss, Event::Search("Python".into()));
+    send(Platform::Yupao, Event::Search("全栈".into()));
+    send(Platform::Boss, Event::Job(Box::new(job("alpha"))));
+    send(
+        Platform::Yupao,
+        Event::Job(Box::new(batch(Platform::Yupao, 1).jobs.remove(0))),
+    );
+    let items = crate::archive::read(&store, "jobs", json!({})).unwrap();
+    assert_eq!(items["items"][0]["query"], "Python");
+    assert_eq!(items["items"][1]["query"], "全栈");
+}

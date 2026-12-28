@@ -17,30 +17,34 @@ pub const CITIES: &[(&str, &str)] = &[
     ("武汉", "101200100"),
     ("西安", "101110100"),
 ];
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     #[default]
     Boss,
     Yupao,
+    Both,
 }
 impl Platform {
     pub fn name(self) -> &'static str {
         match self {
             Self::Boss => "BOSS 直聘",
             Self::Yupao => "鱼泡直聘",
+            Self::Both => "BOSS 和鱼泡",
         }
     }
     pub fn origin(self) -> &'static str {
         match self {
             Self::Boss => "https://www.zhipin.com",
             Self::Yupao => "https://www.yupao.com",
+            Self::Both => unreachable!("select a single platform before navigating"),
         }
     }
     pub fn login_url(self) -> &'static str {
         match self {
             Self::Boss => "https://www.zhipin.com/web/user/?ka=header-login",
             Self::Yupao => "https://www.yupao.com/",
+            Self::Both => unreachable!("open one login tab per platform"),
         }
     }
 }
@@ -580,9 +584,16 @@ impl Options {
         Ok(preview)
     }
 
+    pub fn on(&self, platform: Platform) -> Self {
+        Self {
+            platform,
+            ..self.clone()
+        }
+    }
+
     pub fn city_code(&self) -> Option<&str> {
         let cities = match self.platform {
-            Platform::Boss => CITIES,
+            Platform::Boss | Platform::Both => CITIES,
             Platform::Yupao => YUPAO_CITIES,
         };
         cities
@@ -592,6 +603,10 @@ impl Options {
     }
     pub fn urls(&self) -> Result<Vec<(String, Url)>> {
         self.validate()?;
+        ensure!(
+            self.platform != Platform::Both,
+            "请分别生成两个平台的搜索地址"
+        );
         let titles = if self.search_title_keywords {
             self.title_keywords.as_slice()
         } else {

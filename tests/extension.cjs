@@ -23,7 +23,8 @@ function fixture(preference) {
   const port = { sent: [], onMessage: on('command'), onDisconnect: on('disconnect'),
     disconnect() { this.closed = true; }, postMessage(msg) { this.sent.push(msg); } };
   const tab = { id: 91, active: false, status: 'complete' };
-  function navigate(url) {
+  const tabs = new Map();
+  function navigate(url, tab) {
     urls.push(url);
     events.updated(tab.id, { status: 'loading' }, tab);
     tab.url = url;
@@ -58,19 +59,22 @@ function fixture(preference) {
       tabs: {
         // The original tab is deliberately unavailable, even for reading.
         query: assert.fail,
-        get: async (id) => { assert.equal(id, tab.id); return tab; },
+        get: async (id) => { assert.ok(tabs.has(id)); return tabs.get(id); },
         create: async ({ url, active }) => {
           assert.equal(active, true);
-          assert.equal(urls.length, 0);
-          return navigate(url);
+          assert.ok(tabs.size < 2);
+          const item = tabs.size ? {id:92,status:'complete'} : tab;
+          tabs.set(item.id,item);
+          return navigate(url,item);
         },
-        update: async (id, { url }) => { assert.equal(id, tab.id); return navigate(url); },
+        update: async (id, { url }) => { assert.ok(tabs.has(id)); return navigate(url,tabs.get(id)); },
         onRemoved: on('removed'), onUpdated: on('updated'),
       },
       scripting: {
         async executeScript({ target, func, args, world }) {
           assert.equal(world, 'ISOLATED');
-          assert.equal(target.tabId, tab.id);
+          const tab = tabs.get(target.tabId);
+          assert.ok(tab);
           const fish = new URL(tab.url).hostname === 'www.yupao.com';
           assert.equal(func.name, fish ? 'yupaoPage' : 'jobPage');
           const cmd = args[0];
@@ -108,7 +112,7 @@ function fixture(preference) {
     assert.equal((await receive({ action: 'search' })).data, true);
     assert.equal((await receive(cards)).data.length, 0);
   }
-  return { events, port, tab, actions, urls, start, ready, popup, receive,
+  return { events, port, tab, tabs, actions, urls, start, ready, popup, receive,
     advance(ms) { now += ms; } };
 }
 
@@ -646,4 +650,62 @@ test('Yupao cannot act on another document, platform, search or login screen', a
     assert.ok((await f.receive({action:'contact'})).error);
     assert.ok(!f.actions.includes('contact'));
   }
+});
+
+const dual = {...hello, platform:'both', yupaoCity:'25', contacts:100, filters:{salary:'405'}};
+async function dualFixture(task = dual) {
+  const f=fixture();
+  const plan=await f.start(task);
+  assert.equal(plan.platform,'both');
+  assert.equal(plan.contacts,task.contacts);
+  assert.ok(f.popup('authorize').connected);
+  const command=(platform,action,extra={}) => f.receive({platform,action,...extra});
+  for(const site of ['boss','yupao']) {
+    assert.equal((await command(site,'search')).data,true);
+    assert.deepEqual((await command(site,'cards',{opening:true})).data,[]);
+  }
+  assert.equal(f.tabs.size,2);
+  assert.equal(new URL(f.urls[0]).searchParams.get('salary'),'405');
+  assert.equal(f.urls[1],'https://www.yupao.com/topic/a25c0/?keywords=C%2B%2B+%26+Rust');
+  return {f,command};
+}
+
+test('one approval, two independent 100-contact budgets and overlapping receipts', async () => {
+  const {f, command} = await dualFixture();
+  for (let n=0;n<100;n++) {
+    assert.equal((await command('boss','contact')).data,'clicked');
+    assert.equal((await command('yupao','contact')).data,'clicked');
+    assert.equal((await command('yupao','outcome')).data,'new');
+    assert.equal((await command('boss','outcome')).data,'new');
+    f.advance(8000);
+  }
+  assert.equal(f.actions.filter(a=>a==='contact').length,200);
+  for (const site of ['boss','yupao']) assert.match((await command(site,'contact')).error,/沟通限制/);
+  assert.equal(f.actions.filter(a=>a==='contact').length,200);
+});
+
+test('closing one tab or a login redirect cannot end the other platform', async () => {
+  for (const reason of ['login','close','reload']) {
+    const {f,command}=await dualFixture();
+    if(reason==='login') f.events.updated(91,{url:'https://www.zhipin.com/web/user/'});
+    if(reason==='close') f.events.removed(91);
+    if(reason==='reload') f.events.updated(91,{status:'loading'});
+    assert.ok((await command('boss','cards')).error);
+    assert.equal((await command('yupao','search')).data,true);
+    assert.equal(new URL(f.tabs.get(92).url).searchParams.get('keywords'),'后端');
+    assert.deepEqual((await command('yupao','cards',{opening:true})).data,[]);
+    assert.equal((await command('yupao','contact')).data,'clicked');
+    assert.equal((await command('yupao','outcome')).data,'new');
+    assert.ok(f.popup('stop').stopped);
+    assert.ok(f.port.closed);
+  }
+});
+
+test('dual collection cannot contact, accept a third site or ambiguous city',async()=>{
+  const {f,command}=await dualFixture({...dual,contacts:0});
+  for(const site of ['boss','yupao']) assert.match((await command(site,'contact')).error,/未授权/);
+  assert.ok(!f.actions.includes('contact'));
+  for(const value of [undefined,'2','25/','']) assert.ok((await fixture().start({...dual,yupaoCity:value})).error);
+  const other=await dualFixture();
+  assert.match((await other.command('elsewhere','cards')).error,/未授权/);
 });

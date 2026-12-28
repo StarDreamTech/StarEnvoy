@@ -129,11 +129,13 @@ async function preview(s, msg) {
   }
   let invalid;
   const fish = msg.platform === 'yupao';
-  if (msg.platform !== undefined && !fish && msg.platform !== 'boss') invalid = '招聘平台';
+  const both = msg.platform === 'both';
+  if (msg.platform !== undefined && !fish && !both && msg.platform !== 'boss') invalid = '招聘平台';
   else if (!Array.isArray(msg.queries) || !msg.queries.length ||
       !msg.queries.every((q) => typeof q === 'string' && q.trim())) invalid = '搜索词';
   else if (typeof msg.cityName !== 'string' || !msg.cityName.trim() ||
            typeof msg.city !== 'string' || (fish ? yupaoCities.get(msg.cityName) !== msg.city : !/^\d{9}$/.test(msg.city))) invalid = '城市';
+  else if (both && (!yupaoCities.has(msg.cityName) || yupaoCities.get(msg.cityName) !== msg.yupaoCity)) invalid = '鱼泡城市';
   else if (!Number.isInteger(msg.contacts) || msg.contacts < 0 || msg.contacts > 1000) invalid = '沟通上限';
   else if (![1, 2, 3].includes(msg.passes ?? 1) ||
            (!msg.contacts && (msg.passes ?? 1) !== 1)) invalid = '搜索轮数';
@@ -154,6 +156,15 @@ async function preview(s, msg) {
   }
   if (session !== s || s.failed) return;
   s.task = msg;
+  if (both) {
+    // Only the native port and sequence are shared. Each site pins its own
+    // document and has its own navigation, throttle and in-flight receipt.
+    const route = task => ({ owner:s, task, sent:0, next:0, index:0 });
+    s.routes = new Map([
+      ['boss', route({ ...msg, platform:'boss' })],
+      ['yupao', route({ ...msg, platform:'yupao', city:msg.yupaoCity, filters:{} })],
+    ]);
+  }
   s.id = 1;
   if (automatic) authorize(s);
   else if (msg.desktopStart === true) {
@@ -245,9 +256,9 @@ async function inspectTask(s, action) {
   // waits 10s per command. Keep the check under 3s and pin the same document.
   const deadline = Date.now() + 3000;
   for (let attempt = 0; ; attempt++) {
-    if (session !== s || s.failed) throw Error('已断开连接。');
+    if (session !== (s.owner || s) || s.failed) throw Error('已断开连接。');
     const tab = await chrome.tabs.get(s.tabId);
-    if (session !== s || s.failed) throw Error('已断开连接。');
+    if (session !== (s.owner || s) || s.failed) throw Error('已断开连接。');
     if (s.blocked) throw Error(s.blocked);
     const params = inspect(tab, s.search);
     if (s.reloaded) throw Error('任务页已刷新，已停止操作。请重新开始任务。');
@@ -341,22 +352,41 @@ async function handle(s, msg) {
   if (!s.task) return preview(s, msg);
   if (msg.action === 'done') return end(s);
   if (s.failed || !s.authorized || s.busy || msg.id !== ++s.id) throw Error('任务未授权或命令顺序异常。');
-  if (Boolean(s.pending) !== (msg.action === 'outcome')) throw Error('沟通回执状态异常。');
+  const route = s.routes ? s.routes.get(msg.platform) : s;
+  if (!route || (!s.routes && msg.platform !== undefined)) throw Error('未授权的招聘平台。');
   s.busy = true;
-  const result = msg.action === 'search' ? await search(s, msg.index) : await runPage(s, msg);
+  let result;
+  try {
+    if (route.failed) throw Error('该平台的任务页已关闭或任务已中止。');
+    if (Boolean(route.pending) !== (msg.action === 'outcome')) throw Error('沟通回执状态异常。');
+    result = msg.action === 'search' ? await search(route, msg.index) : await runPage(route, msg);
+    if (s.routes && result.error) route.failed = true;
+  } catch (e) {
+    if (!s.routes) throw e;
+    route.failed = true;
+    result = {error: e.message || '平台操作失败'};
+  } finally {
+    s.busy = false;
+  }
   if (session !== s) return;
-  s.busy = false;
   s.port.postMessage({ ...result, id: msg.id });
 }
 
+function routeForTab(id) {
+  if (!session?.routes) return session?.tabId === id ? session : null;
+  return [...session.routes.values()].find(route => route.tabId === id);
+}
+
 chrome.tabs.onRemoved.addListener((id) => {
-  if (session?.tabId === id) end(session);
+  const route = routeForTab(id);
+  if (route?.owner) route.failed = true;
+  else if (route) end(route);
 });
 
 chrome.tabs.onUpdated.addListener((id, change) => {
   // A planned keyword switch clears documentId before navigating.
-  const s = session;
-  if (!s || id !== s.tabId) return;
+  const s = routeForTab(id);
+  if (!s) return;
   if (change.url) s.blocked ||= blocked(new URL(change.url));
   // Yupao refreshes the embedded address map on each selection. Chrome can
   // report loading for that subframe. Still target the original top document

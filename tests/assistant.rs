@@ -344,3 +344,17 @@ fn platform_change_is_previewed_and_persisted_without_overwriting_boss_preferenc
         .success()
     );
 }
+
+#[test]
+fn both_sites_share_the_search_order_but_show_independent_limits() {
+    let dir = fixture();
+    let plan = cli(
+        dir.path(),
+        &["config", "preview", "-"],
+        json!({"patch":{"platform":"both","max_results":100}}),
+    );
+    assert_eq!(plan["filters"]["platform"], "both");
+    assert_eq!(plan["search_order"], json!(["Python", "全栈"]));
+    assert_eq!(plan["limits_per_platform"]["matched"], 100);
+    assert_eq!(plan["limits_per_platform"]["contacted"], 0);
+}

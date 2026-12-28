@@ -105,6 +105,10 @@
           <svg><use href="#plane" /></svg><span>开始采集</span>
         </button>
       </section>
+      <section id="sites" aria-label="分平台任务进度" hidden>
+        <div id="bossProgress"><strong>BOSS 直聘</strong><span></span><b></b></div>
+        <div id="yupaoProgress"><strong>鱼泡直聘</strong><span></span><b></b></div>
+      </section>
       <form id="filters" class="panel" autocomplete="off">
         <fieldset>
           <h2>
@@ -114,6 +118,7 @@
             <label>招聘平台<select name="platform">
               <option value="boss">BOSS 直聘</option>
               <option value="yupao">鱼泡直聘</option>
+              <option value="both">双平台同时运行</option>
             </select></label>
             <label>工作城市<select name="city"></select></label>
           </div>
@@ -217,7 +222,7 @@
           </div>
           <div class="bossFilterBox" id="fishFilters" hidden>
             <strong>鱼泡直聘</strong>
-            <p>按关键词和城市搜索，薪资、学历、经验及排除项在本地筛选。切回 BOSS 后恢复其页面预筛。</p>
+            <p>按关键词和城市搜索，薪资、学历、经验及排除项在本地筛选。BOSS 页面预筛只对 BOSS 生效。</p>
             <p>自动沟通只点「免费聊」或「聊一聊」，不会点「发送简历」。遇到扫码或无法确认的回执会停止。</p>
           </div>
           <div class="bossFilterBox" id="bossFilters">
@@ -279,7 +284,7 @@
           </div>
           <div class="row">
             <label
-              >匹配上限
+              ><span id="matchLabel">匹配上限</span>
               <div class="unit">
                 <input type="number" name="max_results" min="1" max="1000" required /><span>个</span>
               </div></label
@@ -299,7 +304,7 @@
             <p id="mode">仅采集模式，可在岗位结果中查看详情。</p>
             <div class="row">
               <label
-                >本次沟通上限
+                ><span id="contactLabel">本次沟通上限</span>
                 <div class="unit">
                   <input type="number" name="max_contacts" min="1" max="1000" required /><span>个</span>
                 </div></label
@@ -378,7 +383,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.8.2</small>
+        ><small>v2.9.0</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">

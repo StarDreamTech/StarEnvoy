@@ -1040,3 +1040,34 @@ dialog p {
     padding-block: 12px;
   }
 }
+
+/* Keep per-site limits visible on the results and logs tabs as well. */
+#sites {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+}
+#sites[hidden] { display: none; }
+#sites > div {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 15px;
+  font-size: 13px;
+  border-radius: 11px;
+  background: #fff;
+  border: 1px solid #dde7ee;
+}
+#sites strong, #sites b { flex: none; font-weight: 600; }
+#sites span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #62778c;
+}
+#sites b { font-variant-numeric: tabular-nums; color: #007c6c; }
+#yupaoProgress b { color: #1169b4; }
+#sites .error span { color: #b7392b; }

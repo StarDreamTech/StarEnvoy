@@ -3,7 +3,7 @@
 use crate::{
     browser::page_result,
     engine::{Event, Page},
-    model::Options,
+    model::{Options, Platform},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -12,7 +12,10 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -153,27 +156,40 @@ pub fn native_host(origin: &str) -> Result<()> {
     }
 }
 
-pub struct Personal {
+// The native host forwards a single ordered stream. Lock only one round
+// trip, never the whole search, delay, receipt loop or platform lifetime.
+struct Connection {
     socket: TcpStream,
     id: u64,
-    contact: bool,
-    urls: std::iter::Enumerate<std::vec::IntoIter<(String, Url)>>,
+    failed: bool,
     _lock: File,
 }
+pub struct Personal<'a> {
+    bridge: Arc<Mutex<Connection>>,
+    stop: &'a AtomicBool,
+    route: Option<Platform>,
+    contact: bool,
+    urls: std::iter::Enumerate<std::vec::IntoIter<(String, Url)>>,
+}
 
-impl Personal {
-    pub fn pair(opt: &Options, stop: &AtomicBool, emit: &dyn Fn(Event)) -> Result<Self> {
+impl<'a> Personal<'a> {
+    pub fn pair(opt: &Options, stop: &'a AtomicBool, emit: &dyn Fn(Event)) -> Result<Self> {
         Self::listen(&bridge_dir()?, opt, stop, emit, register_chrome)
     }
 
     fn listen(
         dir: &Path,
         opt: &Options,
-        stop: &AtomicBool,
+        stop: &'a AtomicBool,
         emit: &dyn Fn(Event),
         register_host: impl FnOnce() -> Result<()>,
     ) -> Result<Self> {
-        let urls = opt.urls()?;
+        let both = opt.platform == Platform::Both;
+        let urls = if both {
+            opt.on(Platform::Boss).urls()?
+        } else {
+            opt.urls()?
+        };
         fs::create_dir_all(dir)?;
         #[cfg(unix)]
         {
@@ -198,11 +214,14 @@ impl Personal {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), Value::String(v)))
             .collect();
-        let hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
+        let mut hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
             "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
             "platform":opt.platform,"city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "filters":filters,
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
+        if both {
+            hello["yupaoCity"] = json!(opt.on(Platform::Yupao).city_code());
+        }
         emit(Event::Pairing);
         let start = Instant::now();
         let check = || -> Result<()> {
@@ -271,30 +290,80 @@ impl Personal {
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         emit(Event::Status("扩展已接手，正在新建独立搜索页…".into()));
         Ok(Self {
-            socket,
-            id: 1,
+            bridge: Arc::new(Mutex::new(Connection {
+                socket,
+                id: 1,
+                failed: false,
+                _lock: lock,
+            })),
+            stop,
+            route: both.then_some(Platform::Boss),
             contact: opt.auto_contact,
             urls: (0..opt.search_passes())
                 .flat_map(|_| urls.iter().cloned())
                 .collect::<Vec<_>>()
                 .into_iter()
                 .enumerate(),
-            _lock: lock,
         })
     }
 
+    pub fn into_pair(self, opt: &Options) -> Result<[Self; 2]> {
+        ensure!(
+            self.route == Some(Platform::Boss) && opt.platform == Platform::Both,
+            "未授权双平台"
+        );
+        let urls = opt.on(Platform::Yupao).urls()?;
+        let fish = Self {
+            bridge: self.bridge.clone(),
+            stop: self.stop,
+            route: Some(Platform::Yupao),
+            contact: self.contact,
+            urls: (0..opt.search_passes())
+                .flat_map(|_| urls.iter().cloned())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .enumerate(),
+        };
+        Ok([self, fish])
+    }
+
     fn exchange(&mut self, mut command: Value) -> Result<Value> {
+        let mut bridge = self
+            .bridge
+            .lock()
+            .map_err(|_| anyhow::anyhow!("浏览器连接不可用"))?;
+        if self.stop.load(Ordering::SeqCst) && command["action"] != "outcome" {
+            if command["action"] == "contact" {
+                return Ok(json!("changed"));
+            }
+            bail!("用户已停止");
+        }
+        if let Some(route) = self.route {
+            command["platform"] = json!(route);
+        }
+        let reply = bridge.request(command);
+        if reply.is_err() {
+            // A broken or out-of-sequence stream cannot safely accept further commands.
+            bridge.failed = true;
+        }
+        page_result(reply?)
+    }
+}
+
+impl Connection {
+    fn request(&mut self, mut command: Value) -> Result<Value> {
+        ensure!(!self.failed, "浏览器连接已中止");
         self.id += 1;
         command["id"] = json!(self.id);
         write_frame(&self.socket, &command).context("与常用浏览器的连接已断开")?;
         let reply =
             read_frame(&self.socket).context("扩展未响应或已断开，请检查任务页和扩展状态")?;
         ensure!(reply["id"] == self.id, "扩展回复顺序异常，已停止任务");
-        page_result(reply)
+        Ok(reply)
     }
 }
 
-impl Page for Personal {
+impl Page for Personal<'_> {
     fn navigate(&mut self, url: &Url) -> Result<()> {
         // A word may have exhausted its scroll budget in a prior pass.
         let (index, _) = self
@@ -318,7 +387,7 @@ impl Page for Personal {
     }
 }
 
-impl Drop for Personal {
+impl Drop for Connection {
     fn drop(&mut self) {
         let _ = write_frame(&self.socket, &json!({"action":"done","id":self.id+1}));
         let _ = self.socket.shutdown(Shutdown::Both);
@@ -377,6 +446,7 @@ mod tests {
                 },
                 || Ok(()),
             )
+            .map(drop)
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "ready");
         write_frame(&mut peer, &json!({"action":"watch"})).unwrap();
@@ -411,10 +481,11 @@ mod tests {
                 auto_contact: false,
                 ..Options::default()
             };
+            let stop = AtomicBool::new(false);
             let mut page = Personal::listen(
                 &path,
                 &opt,
-                &AtomicBool::new(false),
+                &stop,
                 &|event| {
                     if matches!(event, Event::Pairing) {
                         tx.send(()).unwrap();
@@ -477,4 +548,80 @@ mod tests {
         }
         server.join().unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn one_bridge_routes_two_plans_and_disconnects_after_both_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let opt = Options {
+            platform: Platform::Both,
+            city: "上海".into(),
+            auto_contact: false,
+            ..Options::default()
+        };
+        let stop = AtomicBool::new(false);
+        let page = Personal::listen(
+            &dir,
+            &opt,
+            &stop,
+            &|e| {
+                if matches!(e, Event::Pairing) {
+                    tx.send(()).unwrap()
+                }
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        let [mut boss, mut fish] = page.into_pair(&opt).unwrap();
+        boss.navigate(&opt.on(Platform::Boss).urls().unwrap()[0].1)
+            .unwrap();
+        fish.navigate(&opt.on(Platform::Yupao).urls().unwrap()[0].1)
+            .unwrap();
+        assert!(
+            boss.action(json!({"action":"cards"}))
+                .unwrap_err()
+                .is::<crate::engine::LoginRequired>()
+        );
+        drop(boss);
+        assert_eq!(fish.action(json!({"action":"cards"})).unwrap(), json!([]));
+        assert!(fish.action(json!({"action":"contact"})).is_err());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut socket = connect(tmp.path()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let hello = read_frame(&mut socket).unwrap();
+    assert_eq!(hello["platform"], "both");
+    assert_eq!(hello["city"], "101020100");
+    assert_eq!(hello["yupaoCity"], "25");
+    assert_eq!(hello["contacts"], 0);
+    write_frame(&socket, &json!({"id":1,"data":true})).unwrap();
+    for (i, (platform, action)) in [
+        ("boss", "search"),
+        ("yupao", "search"),
+        ("boss", "cards"),
+        ("yupao", "cards"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let msg = read_frame(&mut socket).unwrap();
+        let id = i + 2;
+        assert_eq!(msg["id"], id);
+        assert_eq!(msg["action"], action);
+        assert_eq!(msg["platform"], platform);
+        let reply = match i {
+            2 => json!({"id":id,"error":"login_required"}),
+            3 => json!({"id":id,"data":[]}),
+            _ => json!({"id":id,"data":true}),
+        };
+        write_frame(&socket, &reply).unwrap();
+    }
+    assert_eq!(read_frame(&mut socket).unwrap()["action"], "done");
+    server.join().unwrap();
 }

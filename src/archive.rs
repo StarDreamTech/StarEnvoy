@@ -1,7 +1,7 @@
 //! Per-run analysis data is independent from contact history and its deduplication.
 use crate::{
     engine::Event,
-    model::{Job, NEW, Options, job_url},
+    model::{Job, NEW, Options, Platform, job_url},
     store::{Record, Store},
 };
 use anyhow::{Context, Result, ensure};
@@ -36,7 +36,8 @@ fn line(file: &mut File, value: Value) -> Result<()> {
 pub struct Archive {
     logs: File,
     jobs: File,
-    query: String,
+    queries: BTreeMap<Platform, String>,
+    platform: Platform,
 }
 impl Archive {
     pub fn begin(store: &Store, options: &Options) -> Result<Self> {
@@ -49,18 +50,19 @@ impl Archive {
         let mut this = Self {
             logs: File::create_new(dir.join("logs.jsonl"))?,
             jobs: File::create_new(dir.join("jobs.jsonl"))?,
-            query: String::new(),
+            queries: BTreeMap::new(),
+            platform: options.platform,
         };
         fs::write(
             dir.join("filters.json"),
             serde_json::to_vec_pretty(&json!({
             "started_at":timestamp(),"options":options,"version":env!("CARGO_PKG_VERSION")}))?,
         )?;
-        this.log("start", "开始任务")?;
+        this.log(options.platform, "start", "开始任务")?;
         Ok(this)
     }
 
-    fn log(&mut self, kind: &str, text: &str) -> Result<()> {
+    fn log(&mut self, platform: Platform, kind: &str, text: &str) -> Result<()> {
         let message = text
             .split_whitespace()
             .map(|s| if s.contains("://") { "[链接]" } else { s })
@@ -68,13 +70,24 @@ impl Archive {
             .join(" ");
         line(
             &mut self.logs,
-            json!({"at":timestamp(),"kind":kind,"message":message,"query":self.query}),
+            json!({"at":timestamp(),"kind":kind,"message":message,"query":self.queries.get(&platform).map(String::as_str).unwrap_or_default(),"platform":platform}),
         )
     }
-    fn decision(&mut self, job: &Job, reason: &str, category: &str) -> Result<()> {
+    fn decision(
+        &mut self,
+        platform: Platform,
+        job: &Job,
+        reason: &str,
+        category: &str,
+    ) -> Result<()> {
         let mut data = job_fields(job);
         data["at"] = json!(timestamp());
-        data["query"] = json!(self.query);
+        data["query"] = json!(
+            self.queries
+                .get(&platform)
+                .map(String::as_str)
+                .unwrap_or_default()
+        );
         data["outcome"] = json!(if reason.is_empty() {
             "matched"
         } else {
@@ -93,13 +106,23 @@ impl Archive {
         line(&mut self.jobs, data)
     }
     pub fn record(&mut self, event: &Event) -> Result<()> {
+        let (site, event) = match event {
+            Event::Platform { platform, event } => (*platform, event.as_ref()),
+            _ => (self.platform, event),
+        };
         match event {
-            Event::Search(word) => self.query.clone_from(word),
-            Event::Skipped(job, reason, category) => self.decision(job, reason, category)?,
-            Event::Job(job) => self.decision(job, "", "匹配")?,
-            Event::Log(message) => self.log("log", message)?,
+            Event::Search(word) => self.queries.entry(site).or_default().clone_from(word),
+            Event::Skipped(job, reason, category) => self.decision(site, job, reason, category)?,
+            Event::Job(job) => self.decision(site, job, "", "匹配")?,
+            Event::Log(message) => self.log(site, "log", message)?,
             Event::Finished { message, error, .. } => {
-                self.log(if *error { "error" } else { "finished" }, message)?
+                let kind = match (self.platform == site, *error) {
+                    (true, true) => "error",
+                    (true, false) => "finished",
+                    (false, true) => "platform_error",
+                    (false, false) => "platform_finished",
+                };
+                self.log(site, kind, message)?
             }
             _ => (),
         }
@@ -190,18 +213,25 @@ fn read_lines(path: &Path, mut visit: impl FnMut(Value)) -> Result<usize> {
 fn summary(dir: &Path) -> Result<Value> {
     let snapshot: Value = serde_json::from_reader(File::open(dir.join("filters.json"))?)?;
     let mut counts = BTreeMap::<String, usize>::new();
+    let mut by_platform = BTreeMap::<String, [usize; 3]>::new();
     let mut by_query = BTreeMap::<String, [usize; 2]>::new();
     let (mut matched, mut skipped, mut contacted) = (0, 0, 0);
     let invalid = read_lines(&dir.join("jobs.jsonl"), |row| {
+        let platform = by_platform
+            .entry(row["platform"].as_str().unwrap_or("boss").to_owned())
+            .or_default();
         let tally = by_query
             .entry(row["query"].as_str().unwrap_or_default().to_owned())
             .or_default();
         if row["outcome"] == "matched" {
             matched += 1;
+            platform[0] += 1;
+            platform[2] += usize::from(row["status"] == NEW);
             tally[0] += 1;
             contacted += usize::from(row["status"] == NEW);
         } else if row["outcome"] == "skipped" {
             skipped += 1;
+            platform[1] += 1;
             tally[1] += 1;
             *counts
                 .entry(row["category"].as_str().unwrap_or("其他").to_string())
@@ -211,13 +241,17 @@ fn summary(dir: &Path) -> Result<Value> {
     let mut last = Value::Null;
     let bad_logs = read_lines(&dir.join("logs.jsonl"), |row| last = row)?;
     let finished = matches!(last["kind"].as_str(), Some("finished" | "error"));
+    let by_platform: BTreeMap<_, _> = by_platform
+        .into_iter()
+        .map(|(k, [m, s, c])| (k, json!({"matched":m,"skipped":s,"contacted":c})))
+        .collect();
     let by_query: Vec<_> = by_query
         .into_iter()
         .map(|(query, [m, s])| json!({"query":query,"matched":m,"skipped":s}))
         .collect();
     Ok(
         json!({"snapshot":snapshot,"evaluated":matched+skipped,"matched":matched,"skipped":skipped,
-        "contacted":contacted,"skip_categories":counts,"by_query":by_query,
+        "contacted":contacted,"by_platform":by_platform,"skip_categories":counts,"by_query":by_query,
         "ended":finished,"last_log":last,"invalid_jobs":invalid,"invalid_logs":bad_logs,
         "scope":"按任务内首次出现去重，只统计已作出决定的岗位。仅记录首个跳过原因，放宽某一条件不保证通过其余条件。"}),
     )

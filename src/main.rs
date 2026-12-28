@@ -78,9 +78,17 @@ async fn login(app: State<'_, App>, platform: Platform) -> Reply<()> {
     let store = app.store.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = store.lock().map_err(err)?;
-        Browser::new(&store.0)
-            .and_then(|mut b| b.login(platform))
-            .map_err(err)
+        let platforms: &[Platform] = if platform == Platform::Both {
+            &[Platform::Boss, Platform::Yupao]
+        } else {
+            std::slice::from_ref(&platform)
+        };
+        for site in platforms {
+            Browser::new(&store.0)
+                .and_then(|mut b| b.login(*site))
+                .map_err(err)?;
+        }
+        Ok(())
     })
     .await
     .map_err(err)?
@@ -103,7 +111,9 @@ fn start(
     if active.is_some() {
         return Err("任务正在运行".into());
     }
-    if use_current && (options.auto_contact || options.personal_browser) {
+    if use_current
+        && (options.auto_contact || options.personal_browser || options.platform == Platform::Both)
+    {
         return Err("读取原标签页仅支持专用浏览器采集".into());
     }
     let mut resume = app.resume.lock().map_err(err)?;
@@ -139,7 +149,11 @@ fn start(
                 let _ = events.send(Event::Log("任务归档写入失败，日志和岗位可能不完整".into()));
             }
             drop(writer);
-            if matches!(e, Event::Search(_) | Event::Skipped(..)) {
+            let payload = match &e {
+                Event::Platform { event, .. } => event.as_ref(),
+                ev => ev,
+            };
+            if matches!(payload, Event::Search(_) | Event::Skipped(..)) {
                 return;
             }
             if events.send(e).is_err() {
@@ -150,6 +164,15 @@ fn start(
         let result = if options.personal_browser {
             emit(Event::Log("正在连接 Chrome 的星使扩展".into()));
             Personal::pair(&options, &stop, &emit).and_then(|page| {
+                if options.platform == Platform::Both {
+                    return engine::run_both(
+                        page.into_pair(&options)?.map(Ok),
+                        &options,
+                        &store,
+                        &stop,
+                        &emit,
+                    );
+                }
                 Run {
                     page,
                     opt: &options,
@@ -160,6 +183,11 @@ fn start(
                 }
                 .execute()
             })
+        } else if options.platform == Platform::Both {
+            emit(Event::Status("正在准备两个独立任务页…".into()));
+            // Create tabs in order so a cold start launches just one dedicated browser.
+            let tabs = [Browser::new(&store.0), Browser::new(&store.0)];
+            engine::run_both(tabs, &options, &store, &stop, &emit)
         } else {
             emit(Event::Status("正在连接专用浏览器…".into()));
             let page = match previous {

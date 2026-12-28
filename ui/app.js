@@ -3,7 +3,33 @@ const $ = (id) => document.getElementById(id);
 const form = $('filters');
 const field = (name) => form.elements.namedItem(name);
 const isYupao = () => field('platform').value === 'yupao';
-const platformName = () => isYupao() ? '鱼泡直聘' : 'BOSS 直聘';
+const isBoth = () => field('platform').value === 'both';
+const platformName = () => isBoth() ? '双平台' : isYupao() ? '鱼泡直聘' : 'BOSS 直聘';
+const sites = ['boss', 'yupao'];
+const siteStats = {};
+function quota(auto) {
+  const limit = Number(field(auto ? 'max_contacts' : 'max_results').value);
+  return '每个平台' + (auto ? '沟通' : '匹配') + '上限 ' + limit + ' 个，合计最多 ' + limit * 2 + ' 个';
+}
+function siteProgress(site, status, error = false) {
+  const line = $(site + 'Progress');
+  const stats = siteStats[site];
+  const auto = field('auto_contact').checked;
+  if (status !== undefined) {
+    line.querySelector('span').textContent = status;
+    line.title = status;
+    line.classList.toggle('error', error);
+  }
+  const done = auto ? stats.contacted : stats.matched;
+  line.querySelector('b').textContent = (auto ? '新沟通 ' : '匹配 ') + done + ' / ' +
+    field(auto ? 'max_contacts' : 'max_results').value;
+}
+function resetSites(status) {
+  for (const site of sites) {
+    siteStats[site] = Object.fromEntries(counts.map(k => [k,0]));
+    siteProgress(site,status);
+  }
+}
 const { invoke, Channel } = window.__TAURI__.core;
 const jobs = [];
 let records = [],
@@ -140,8 +166,11 @@ function sync() {
   $('install').hidden = !personal;
   $('login').hidden = personal;
   $('bossFilters').hidden = isYupao();
-  $('fishFilters').hidden = !isYupao();
-  $('chatAction').textContent = isYupao() ? '鱼泡直聘的「免费聊」或「聊一聊」' : 'BOSS 直聘的「立即沟通」';
+  $('sites').hidden = !isBoth();
+  $('matchLabel').textContent = isBoth() ? '每个平台匹配上限' : '匹配上限';
+  $('contactLabel').textContent = isBoth() ? '每个平台沟通上限' : '本次沟通上限';
+  $('fishFilters').hidden = !isYupao() && !isBoth();
+  $('chatAction').textContent = isBoth() ? 'BOSS 的「立即沟通」和鱼泡的「免费聊」或「聊一聊」' : isYupao() ? '鱼泡直聘的「免费聊」或「聊一聊」' : 'BOSS 直聘的「立即沟通」';
   const plan = searchPlan();
   $('keywordNote').textContent = '用逗号或换行分隔。' +
     (field('search_title_keywords').checked ? '合并去重后' : '岗位名仅用于筛选，') +
@@ -200,10 +229,21 @@ function sync() {
   $('mode').textContent = auto
     ? '未满时最多补搜两轮，已联系和待核实的岗位会跳过。'
     : '仅采集模式，可在岗位结果中查看详情。';
+  if (isBoth()) {
+    const short = auto && Number(field('max_results').value) < Number(field('max_contacts').value);
+    $('mode').textContent = quota(auto) + '。' + (short
+      ? '当前匹配上限较低，可能提前结束。' : auto ? '补搜不重置上限。' : '仅采集，不发送消息。');
+  }
   const collect = loginRequired ? '重新采集' : '开始采集';
   $('start').querySelector('span').textContent = running ? '停止任务' : auto ? '开始沟通' : collect;
 }
 function readyState() {
+  if (isBoth()) {
+    resetSites('准备就绪');
+    const auto = field('auto_contact').checked;
+    setState('双平台 · 准备就绪', quota(auto) + (auto ? '，各自间隔 ' + field('contact_interval').value + ' 秒' : '，仅采集'));
+    return;
+  }
   setState(
     platformName() + ' · 准备就绪',
     $('personal').checked
@@ -267,6 +307,28 @@ function log(text) {
   if (tab === 'logs' && $('follow').checked) el.scrollTop = el.scrollHeight;
 }
 function eventReceived({ type, data }) {
+  if (type === 'platform') {
+    const {platform, event} = data;
+    const label = platform === 'boss' ? 'BOSS' : '鱼泡';
+    if (event.type === 'stats') {
+      siteStats[platform] = event.data;
+      counts.forEach(k => { $(k).textContent = siteStats.boss[k] + siteStats.yupao[k]; });
+      siteProgress(platform);
+    } else if (event.type === 'log') {
+      log('[' + label + '] ' + event.data);
+    } else if (event.type === 'status') {
+      siteProgress(platform, event.data);
+      if (!$('start').disabled) setState('双平台任务中', '各自计算上限，停止任务将同时停止两边');
+    } else if (event.type === 'finished') {
+      const result = event.data;
+      const message = result.login_required ? '未登录，请先登录' + label : result.message;
+      siteProgress(platform, message, result.error);
+      log('[' + label + '] ' + message);
+    } else if (event.type === 'job') {
+      eventReceived(event);
+    }
+    return;
+  }
   if (type === 'pairing' || type === 'manual_approval') {
     pairing = type;
     if (type === 'manual_approval') setState('等待确认', '自动接手已关闭，请点 Chrome 工具栏的星使扩展。');
@@ -290,7 +352,13 @@ function eventReceived({ type, data }) {
     failure = data.error ? data : null;
     setRunning(false);
     let title = data.message === '用户已停止' ? '已停止' : '任务结束';
-    if (data.error) title = '任务中止';
+    if (data.error) title = isBoth() ? '双平台任务有异常' : '任务中止';
+    if (isBoth()) {
+      for (const site of sites) {
+        if ($(site + 'Progress').querySelector('span').textContent === '等待启动')
+          siteProgress(site, data.error ? '未启动' : '已停止', data.error);
+      }
+    }
     if (data.resume_query) title = '搜索页未就绪';
     if (loginRequired) title = platformName() + '未登录';
     setState(title, data.message, data.error);
@@ -328,6 +396,7 @@ async function start(useCurrent = false) {
     jobs.length = 0;
     if (!useCurrent) $('entries').replaceChildren();
     counts.forEach((k) => ($(k).textContent = '0'));
+    if (isBoth()) resetSites('等待启动');
     switchTab('results');
     channel.onmessage = eventReceived;
     queued.forEach(eventReceived);
@@ -371,9 +440,8 @@ $('start').onclick = async () => {
     o.city +
     ' · ' +
     searchPlan().length + ' 个搜索词（' + searchPlan().join('、') + '）' +
-    '，本次最多新沟通 ' +
-    o.max_contacts +
-    ' 个岗位，每次至少间隔 ' +
+    (isBoth() ? '，' + quota(true) + '，各自至少间隔 ' :
+      '，本次最多新沟通 ' + o.max_contacts + ' 个岗位，每次至少间隔 ') +
     o.contact_interval +
     ' 秒。未达到上限时最多补搜 ' + Math.min(2, o.max_scrolls - 1) + ' 轮，所有轮次共用本次上限。';
   if (o.allow_python_alternatives) $('summary').textContent += $('pythonHint').textContent;
