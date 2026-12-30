@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "星使 · 岗位筛选助手",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "description": "自动筛选 BOSS 直聘和鱼泡直聘列表中已加载的岗位，按关键词和排除词查看匹配结果，由你在原站确认沟通。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "sidePanel"
+  ],
+  "icons": {
+    "16": "16.png",
+    "32": "32.png",
+    "48": "48.png",
+    "128": "128.png"
+  },
+  "action": {
+    "default_title": "星使 · 筛选当前页岗位",
+    "default_icon": {
+      "16": "16.png",
+      "32": "32.png",
+      "48": "48.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

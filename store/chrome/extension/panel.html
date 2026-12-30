@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>星使 · 岗位筛选助手</title>
+    <link rel="stylesheet" href="panel.css" />
+    <script type="module" src="panel.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="48.png" width="42" height="42" alt="" />
+      <div>
+        <h1>星使</h1>
+        <p>岗位筛选助手</p>
+      </div>
+      <button id="read">开始筛选</button>
+    </header>
+    <main>
+      <div class="filters">
+        <label
+          >包含<input
+            id="include"
+            type="search"
+            maxlength="160"
+            placeholder="岗位、公司、地区，空格分隔"
+        /></label>
+        <label
+          >排除<input id="exclude" type="search" maxlength="160" placeholder="例：外包 实习"
+        /></label>
+      </div>
+      <p class="hint">包含词需全部匹配，命中任一排除词就隐藏。</p>
+      <div class="summary">
+        <strong role="status" id="count"></strong><button id="reset">清空条件</button>
+      </div>
+      <div id="empty">
+        <h2 id="title">从招聘网站开始</h2>
+        <p id="help">
+          打开 BOSS
+          直聘或鱼泡直聘的岗位列表，点击「开始筛选」。向下浏览时，侧栏会自动筛选新加载的岗位。
+        </p>
+        <button id="demo">体验示例岗位</button>
+      </div>
+      <ul id="results"></ul>
+    </main>
+    <footer>
+      结果仅在本机保留至侧栏关闭。<br />请在原站核对招聘方和内容后自行沟通。<br /><a
+        target="_blank"
+        rel="noreferrer"
+        href="https://github.com/StarDreamTech/StarEnvoy/blob/main/store/chrome/PRIVACY.md"
+        >隐私说明</a
+      >
+    </footer>
+  </body>
+</html>

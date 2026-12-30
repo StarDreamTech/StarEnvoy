@@ -4,6 +4,8 @@
 
 星使用 Rust 和 Tauri 2 实现 BOSS 直聘与鱼泡直聘的岗位搜索、筛选和沟通。可只采集匹配岗位，也可以在确认条件后让星使点击新岗位的沟通按钮。应用沿用网站的打招呼方式，不会另发自定义消息。
 
+另有[Chrome 应用商店独立侧栏版](store/chrome/README.md)，在已打开的岗位列表自动筛选，联系招聘方由用户在原站确认。侧栏版无需安装桌面端，也不接手桌面任务。
+
 ## 安装最新版
 
 **Windows 10 / 11 x64**　[下载 Windows 安装程序（.exe）](https://github.com/StarDreamTech/StarEnvoy/releases/latest/download/StarEnvoy-Windows-x64-setup.exe)。双击安装，按提示完成后从开始菜单打开星使。若缺少 WebView2，安装程序会联网获取。升级时先退出星使，再运行最新版安装程序。
