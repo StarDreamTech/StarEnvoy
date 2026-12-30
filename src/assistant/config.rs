@@ -47,6 +47,7 @@ fn number(description: &str, maximum: u16) -> Value {
 pub fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"minProperties":1,"properties":{
         "platform":choices("招聘平台。boss 为 BOSS 直聘，yupao 为鱼泡直聘，both 同时运行，每个平台独立计算上限", &["boss","yupao","both"]),
+        "boss_source":choices("BOSS 岗位来源。search 仅搜索，recommend_first 先推荐再搜索，recommend 仅网页推荐。鱼泡始终按词搜索", &["search","recommend_first","recommend"]),
         "city":choices("工作城市", &CITIES.iter().map(|p| p.0).collect::<Vec<_>>()),
         "query":{"type":"string","minLength":1,"maxLength":300,"description":"搜索词，用逗号分隔。不会限制标题"},
         "title_keywords":words("替换标题关键词。空数组取消标题限制"),
@@ -79,7 +80,7 @@ pub fn schema() -> Value {
         "allow_python_alternatives":toggle("启用提到 Python 技术栈就匹配，具体优先级见 guide"),
         "fetch_detail":toggle("读取岗位详情。开启自动沟通或设置排除词时仍会读取"),
         "max_results":number("每个平台的匹配上限",1000),
-        "max_scrolls":number("每个搜索词最多滚动轮数",100)
+        "max_scrolls":number("推荐列表和每个搜索词各自最多滚动轮数",100)
     }})
 }
 
@@ -183,11 +184,12 @@ fn describe(opt: &Options) -> Value {
     });
     let plan = if opt.platform == crate::model::Platform::Both {
         result["limits_per_platform"] = json!({"matched":opt.max_results,"contacted":if opt.auto_contact {opt.max_contacts} else {0}});
+        result["yupao_search_order"] = json!(opt.search_words());
         opt.on(crate::model::Platform::Boss).urls()
     } else {
         opt.urls()
     };
-    match plan {
+    match opt.validate().and(plan) {
         Ok(plan) => {
             result["search_order"] = json!(plan.into_iter().map(|(q, _)| q).collect::<Vec<_>>());
             result["salary"] = json!(opt.salary_preview().unwrap());

@@ -61,14 +61,28 @@ function jobPage(req) {
           .sort()
           .join(',')
       : '';
-  if (
-    req.search &&
-    (params.get('query') !== req.search.query ||
-      params.get('city') !== req.search.city ||
-      filterKeys.some((k) => normFilter(params.get(k)) !== normFilter(req.search[k])))
-  ) {
-    if (opening) return ok('mismatch');
-    return { error: '浏览器的搜索条件已更改，任务已停止' };
+  const recommend = req.search?.recommend === true;
+  if (req.search) {
+    const expected = req.search;
+    const changed = params.get('city') !== expected.city ||
+      filterKeys.some((k) => normFilter(params.get(k)) !== normFilter(expected[k]));
+    if (recommend) {
+      // Search, personalized expectations and the feed use the same route.
+      // A missing URL keyword alone cannot authorize acting on this page.
+      const tab = shown(document, '.c-expect-select a.synthesis.active');
+      const city = read(document, '.c-filter-condition .cur-city-label');
+      const unexpected = [...params.keys()].some(k => params.getAll(k).length !== 1 ||
+        (!['city', 'query', 'industry', 'position', 'ka', '_security_check', ...filterKeys].includes(k) && !!params.get(k)));
+      if (changed || unexpected || params.get('query') || params.get('position') || params.get('industry') ||
+          label(tab) !== '推荐' || !city || city !== expected.cityName) {
+        if (opening) return ok('recommend_mismatch');
+        return { error: '无法确认 BOSS 推荐页、城市或筛选条件，任务已停止' };
+      }
+    } else if (changed || !expected.query || params.get('query') !== expected.query ||
+               shown(document, '.c-expect-select a.synthesis.active')) {
+      if (opening) return ok('mismatch');
+      return { error: '浏览器的搜索条件已更改，任务已停止' };
+    }
   }
   const dialogs = all(
     document,
@@ -194,7 +208,8 @@ function jobPage(req) {
       : '';
   };
   const cardSelector = '.job-card-wrapper,.job-card-box,.job-card-wrap';
-  const cards = all(document, cardSelector).filter(
+  const listRoot = recommend ? shown(document, '.job-list-container .rec-job-list') : document;
+  const cards = (listRoot ? all(listRoot, cardSelector) : []).filter(
     (n) => visible(n) && !n.parentElement.closest(cardSelector),
   );
   const anchor = (el) => el.querySelector('a.job-name[href*="/job_detail/"]') ||
@@ -204,7 +219,7 @@ function jobPage(req) {
     if (!cards.length) {
       if (/没有找到相关职位|暂无相关职位|未找到相关职位|没有符合条件的职位|暂无符合条件的职位|没有找到匹配的职位/.test(body)) return ok([]);
       // A committed jobs page can render its empty list before the first batch.
-      const list = shown(document, '.job-list-container,.rec-job-list,.job-list-box');
+      const list = recommend ? listRoot : shown(document, '.job-list-container,.rec-job-list,.job-list-box');
       if (document.readyState === 'complete' && list && !dialogs.length &&
           !list.querySelector('a[href*="/job_detail/"]') && !text(list)) return ok('empty_list');
       return ok(null);
@@ -262,6 +277,9 @@ function jobPage(req) {
   const compact = (s) => (s || '').replace(/\s/g, '').toLowerCase();
   const same = (a, b) => a && b && compact(a) === compact(b);
   const card = cards.find((c) => j.link && canonical(anchor(c)) === j.link && same(jobName(c), j.title));
+  if (recommend && card && !same(read(card, '.job-area,.job-address,.company-location,[class*="area"]'), j.area)) {
+    return ok(req.action === 'select' ? false : req.action === 'contact' ? 'changed' : null);
+  }
   if (req.action === 'select') {
     if (!card) return ok(false);
     card.scrollIntoView({ block: 'nearest' });

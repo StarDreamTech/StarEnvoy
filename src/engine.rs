@@ -197,6 +197,7 @@ impl<P: Page> Run<'_, P> {
                 Some("loading") => "等待浏览器加载搜索页",
                 Some("empty_list") => "等待空列表加载岗位",
                 Some("mismatch") => "等待搜索词和城市与设置一致",
+                Some("recommend_mismatch") => "等待 BOSS「推荐」选中并核对城市和筛选条件",
                 Some("unreadable") => "岗位卡片缺少可识别的标题",
                 Some("no_links") => "岗位卡片缺少可核对的职位链接",
                 None if result.is_null() => "搜索条件已匹配，等待岗位卡片",
@@ -371,6 +372,13 @@ impl<P: Page> Run<'_, P> {
             "{} · {} · {} · {} · {} · {}",
             job.title, job.company, job.salary, job.area, job.experience, job.education
         ));
+        if job.recommended
+            && self.opt.city != "全国"
+            && !job.area.trim().starts_with(&self.opt.city)
+        {
+            self.skipped(job, "推荐岗位地区与目标城市不符或无法核实", "城市");
+            return Ok(());
+        }
         if let Some(reason) = job.excluded_role(self.opt) {
             return self.skip(job, reason, reason);
         }
@@ -502,7 +510,7 @@ impl<P: Page> Run<'_, P> {
         }
         let mut seen = HashSet::new();
         self.log(format!(
-            "本次共 {} 个搜索词 · {}",
+            "本次共 {} 个岗位来源 · {}",
             urls.len(),
             urls.iter()
                 .map(|(q, _)| q.as_str())
@@ -548,6 +556,7 @@ impl<P: Page> Run<'_, P> {
                     continue;
                 }
                 self.check()?;
+                let recommended = is_recommendation(url);
                 (self.emit)(Event::Search(query.clone()));
                 let word = format!("{}/{} · {query}", index + 1, urls.len());
                 self.status(format!("等待岗位列表 · {word}"));
@@ -557,7 +566,9 @@ impl<P: Page> Run<'_, P> {
                         self.opt.city
                     ));
                 } else {
-                    let action = if index == 0 {
+                    let action = if recommended {
+                        "打开网页推荐"
+                    } else if index == 0 {
                         "搜索"
                     } else {
                         "切换搜索词"
@@ -573,7 +584,7 @@ impl<P: Page> Run<'_, P> {
                 let matched_before = self.stats.matched;
                 for round in 1..=*budget {
                     *budget -= 1;
-                    self.status(format!("搜索 {word} · 第 {round} 轮"));
+                    self.status(format!("读取 {word} · 第 {round} 轮"));
                     let mut cards = self.cards(round == 1, current)?;
                     if round == 1 && cards.is_empty() && self.opt.auto_contact {
                         for delay in [1000, 2000] {
@@ -592,8 +603,9 @@ impl<P: Page> Run<'_, P> {
                     // Another word may have already produced every job on this page.
                     // Count local progress separately from task-wide deduplication.
                     let local_before = local.len();
-                    for job in cards {
+                    for mut job in cards {
                         self.check()?;
+                        job.recommended = recommended;
                         let key = job.key();
                         if !local.insert(key.clone()) || !seen.insert(key) {
                             continue;
@@ -616,7 +628,7 @@ impl<P: Page> Run<'_, P> {
                         }
                     }
                     if *budget == 0 {
-                        self.log(format!("已用完该词的滚动轮数 · {query}"));
+                        self.log(format!("已用完滚动轮数 · {query}"));
                         break;
                     }
                     // Only a previous end-of-list or stalled scroll counts as

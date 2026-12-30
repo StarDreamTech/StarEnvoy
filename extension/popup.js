@@ -69,13 +69,16 @@ async function send(type) {
   $('start').disabled = false;
   const both = state.platform === 'both';
   const platform = both ? 'BOSS + 鱼泡' : state.platform === 'yupao' ? '鱼泡直聘' : 'BOSS 直聘';
-  $('city').textContent = platform + ' · ' + state.cityName + ' · ' + state.queries.length + ' 个搜索词';
+  const source = {recommend:'仅推荐', recommend_first:'先推荐再搜索'}[state.bossSource];
+  $('city').textContent = platform + ' · ' + state.cityName + (source ? ' · BOSS ' + source : ' · ' + state.queries.length + ' 个搜索词');
   const limit = both ? '每个平台最多沟通 ' + state.contacts + ' 个，共 ' + state.contacts * 2 + ' 个' : '最多沟通 ' + state.contacts + ' 个岗位';
-  $('queries').textContent = state.queries.join('、');
+  const words = state.queries.join('、');
+  $('queries').textContent = source ? 'BOSS 网页推荐' +
+    (words ? (state.bossSource === 'recommend' ? '。鱼泡搜索 ' : ' → ') + words : '') : words;
   const mode = state.contacts ? limit + '，间隔至少 ' + state.interval + ' 秒。'
     : '仅采集符合条件的岗位，不发消息。';
   const retry = state.passes > 1 ? '未满时最多补搜 ' + (state.passes - 1) + ' 轮，补搜不重置上限。' : '';
-  $('message').textContent = (state.connected ? '已授权，可切换标签页。' : both ? '授权后同时打开两个独立任务页。' : '授权后打开独立任务页，逐屏下滑并自动换词。') + mode + retry;
+  $('message').textContent = (state.connected ? '已授权，可切换标签页。' : both ? '授权后同时打开两个独立任务页。' : '授权后打开独立任务页，逐屏下滑。') + mode + retry;
   $('start').textContent = state.contacts ? '授权搜索并打招呼' : '授权搜索并采集';
   if (state.connected) timer = setTimeout(() => send('state'), 1200);
 }

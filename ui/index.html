@@ -121,13 +121,22 @@
               <label class="line">鱼泡直聘<span class="toggle"><input id="yupaoEnabled" type="checkbox" role="switch" /><span></span></span></label>
             </div>
           </div>
+          <div id="bossSource">
+            <label id="bossSourceTitle">BOSS 岗位来源</label>
+            <div class="segment sources" role="radiogroup" aria-labelledby="bossSourceTitle" aria-describedby="bossSourceNote">
+              <label><input type="radio" name="boss_source" value="search" checked /><span>仅搜索</span></label>
+              <label><input type="radio" name="boss_source" value="recommend_first" /><span>先推荐再搜索</span></label>
+              <label><input type="radio" name="boss_source" value="recommend" /><span>仅推荐</span></label>
+            </div>
+            <p id="bossSourceNote"></p>
+          </div>
           <div class="row">
             <label>工作城市<select name="city"></select></label>
             <label>求职类型<select name="job_type"></select></label>
           </div>
-          <div>
+          <div id="queryField">
             <label
-              >搜索词 <small>只用于搜索</small><input name="query" type="text" required maxlength="300" placeholder="Python，FastAPI"
+              ><span id="queryLabel">搜索词</span> <small>只用于搜索</small><input name="query" type="text" required maxlength="300" placeholder="Python，FastAPI"
             /></label>
           </div>
           <div>
@@ -152,7 +161,7 @@
               rows="3"
               placeholder="例如 Python，全栈开发"
             ></textarea>
-            <label class="check">
+            <label class="check" id="searchTitles">
               <input type="checkbox" name="search_title_keywords" />将岗位名关键词加入搜索
             </label>
             <p id="keywordNote"></p>
@@ -292,7 +301,7 @@
               </div></label
             >
             <label
-              >每词滚动轮数
+              ><span id="scrollLabel">每词滚动轮数</span>
               <div class="unit">
                 <input type="number" name="max_scrolls" min="1" max="100" required /><span>轮</span>
               </div></label
@@ -385,7 +394,7 @@
         <button id="assistant"><svg><use href="#plane" /></svg>AI 助手</button>
         <button id="folder">
           <svg><use href="#folderIcon" /></svg>数据目录</button
-        ><small>v2.10.0</small>
+        ><small>v2.11.0</small>
       </footer>
     </main>
     <dialog id="aiHelp" aria-labelledby="aiTitle">

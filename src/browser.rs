@@ -79,9 +79,11 @@ pub struct TaskTab {
 
 impl TaskTab {
     pub fn query(&self) -> Option<String> {
-        self.search
-            .as_ref()?
-            .query_pairs()
+        let url = self.search.as_ref()?;
+        if crate::model::is_recommendation(url) {
+            return Some(crate::model::BOSS_RECOMMEND.into());
+        }
+        url.query_pairs()
             .find(|(k, _)| k == "query")
             .map(|(_, v)| v.into_owned())
     }
@@ -304,6 +306,15 @@ impl Page for Browser {
             request["search"] = json!({"query":request["search"]["keywords"], "path":url.path(),"native":self.yupao_filters});
             include_str!("yupao.js")
         } else {
+            if crate::model::is_recommendation(url) {
+                let city = crate::model::CITIES
+                    .iter()
+                    .find(|(_, code)| request["search"]["city"] == *code)
+                    .context("推荐任务缺少有效城市")?
+                    .0;
+                request["search"]["recommend"] = json!(true);
+                request["search"]["cityName"] = json!(city);
+            }
             include_str!("page.js")
         };
         let response = match self.eval(format!("({script}\n)({request})")) {

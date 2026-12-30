@@ -125,11 +125,30 @@ pub const OLD: &str = "此前已沟通";
 pub const LIMIT: &str = "未沟通（今日沟通已达上限）";
 pub const UNKNOWN: &str = "结果待核实";
 pub const BLOCKED: &str = "跳过：岗位要求命中";
+pub const BOSS_RECOMMEND: &str = "BOSS 推荐";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BossSource {
+    #[default]
+    Search,
+    RecommendFirst,
+    Recommend,
+}
+
+// Only use the trusted planned URL here. A missing query on the live page
+// must never turn an authorized keyword search into a recommendation task.
+pub fn is_recommendation(url: &Url) -> bool {
+    url.origin().ascii_serialization() == Platform::Boss.origin()
+        && url.path() == "/web/geek/jobs"
+        && !url.query_pairs().any(|(k, _)| k == "query")
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Options {
     pub platform: Platform,
+    pub boss_source: BossSource,
     pub city: String,
     pub query: String,
     pub title_keywords: Vec<String>,
@@ -171,6 +190,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             platform: Platform::Boss,
+            boss_source: BossSource::Search,
             city: "杭州".into(),
             query: "Python".into(),
             title_keywords: vec!["全栈".into(), "Python".into(), "Python后端".into()],
@@ -266,9 +286,11 @@ impl Options {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.query
-                .split([',', '，', '\n'])
-                .any(|s| !s.trim().is_empty()),
+            !self.needs_keywords()
+                || self
+                    .query
+                    .split([',', '，', '\n'])
+                    .any(|s| !s.trim().is_empty()),
             "请输入搜索词"
         );
         ensure!(self.city_code().is_some(), "请选择城市");
@@ -692,25 +714,39 @@ impl Options {
             .find(|(name, _)| *name == self.city)
             .map(|(_, code)| *code)
     }
+    pub fn needs_keywords(&self) -> bool {
+        self.platform != Platform::Boss || self.boss_source != BossSource::Recommend
+    }
+
+    pub fn search_words(&self) -> Vec<String> {
+        if !self.needs_keywords() {
+            return vec![];
+        }
+        let titles = if self.search_title_keywords {
+            self.title_keywords.as_slice()
+        } else {
+            &[]
+        };
+        unique(
+            self.query
+                .split([',', '，', '\n'])
+                .chain(titles.iter().map(String::as_str)),
+        )
+    }
     pub fn urls(&self) -> Result<Vec<(String, Url)>> {
         self.validate()?;
         ensure!(
             self.platform != Platform::Both,
             "请分别生成两个平台的搜索地址"
         );
-        let titles = if self.search_title_keywords {
-            self.title_keywords.as_slice()
-        } else {
-            &[]
-        };
-        let queries = unique(
-            self.query
-                .split([',', '，', '\n'])
-                .chain(titles.iter().map(String::as_str)),
-        );
+        let recommend = self.platform == Platform::Boss && self.boss_source != BossSource::Search;
+        let mut queries = self.search_words();
+        if recommend {
+            queries.insert(0, BOSS_RECOMMEND.into());
+        }
         let filters = self.boss_filter_params();
         let mut out = vec![];
-        for query in queries {
+        for (index, query) in queries.into_iter().enumerate() {
             let city = self.city_code().unwrap();
             let mut url = Url::parse(self.platform.origin())?;
             if self.platform == Platform::Yupao {
@@ -719,7 +755,10 @@ impl Options {
             } else {
                 url.set_path("/web/geek/jobs");
                 let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("query", &query).append_pair("city", city);
+                if !recommend || index != 0 {
+                    pairs.append_pair("query", &query);
+                }
+                pairs.append_pair("city", city);
                 for (k, v) in &filters {
                     pairs.append_pair(k, v);
                 }
@@ -753,6 +792,7 @@ pub struct SalaryPreview {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
+    pub recommended: bool,
     pub title: String,
     pub salary: String,
     pub area: String,

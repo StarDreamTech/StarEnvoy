@@ -22,6 +22,7 @@ fn timestamp() -> String {
 fn job_fields(job: &Job) -> Value {
     json!({"platform":if job.link.starts_with("https://www.yupao.com/") {"yupao"} else {"boss"},"title":job.title,"company":job.company,"salary":job.salary,"experience":job.experience,
         "education":job.education,"area":job.area,"tags":job.tags,"status":job.status,
+        "source":if job.recommended {"recommend"} else {"search"},
         "activity":job.hr.activity_bucket,"skills":job.detail.skills,"detail_status":job.detail.status,
         "link":job_url(&job.link).map(|u|u.to_string())})
 }
@@ -214,24 +215,33 @@ fn summary(dir: &Path) -> Result<Value> {
     let snapshot: Value = serde_json::from_reader(File::open(dir.join("filters.json"))?)?;
     let mut counts = BTreeMap::<String, usize>::new();
     let mut by_platform = BTreeMap::<String, [usize; 3]>::new();
+    let mut by_source = BTreeMap::<String, [usize; 3]>::new();
     let mut by_query = BTreeMap::<String, [usize; 2]>::new();
     let (mut matched, mut skipped, mut contacted) = (0, 0, 0);
     let invalid = read_lines(&dir.join("jobs.jsonl"), |row| {
-        let platform = by_platform
-            .entry(row["platform"].as_str().unwrap_or("boss").to_owned())
-            .or_default();
+        let site = row["platform"].as_str().unwrap_or("boss");
+        let channel = match (site, row["source"].as_str()) {
+            ("yupao", _) => "yupao_search",
+            ("boss", Some("recommend")) => "boss_recommend",
+            _ => "boss_search",
+        };
+        let platform = by_platform.entry(site.to_owned()).or_default();
+        let source = by_source.entry(channel.into()).or_default();
         let tally = by_query
             .entry(row["query"].as_str().unwrap_or_default().to_owned())
             .or_default();
         if row["outcome"] == "matched" {
             matched += 1;
-            platform[0] += 1;
-            platform[2] += usize::from(row["status"] == NEW);
+            for counts in [platform, source] {
+                counts[0] += 1;
+                counts[2] += usize::from(row["status"] == NEW);
+            }
             tally[0] += 1;
             contacted += usize::from(row["status"] == NEW);
         } else if row["outcome"] == "skipped" {
             skipped += 1;
             platform[1] += 1;
+            source[1] += 1;
             tally[1] += 1;
             *counts
                 .entry(row["category"].as_str().unwrap_or("其他").to_string())
@@ -241,17 +251,18 @@ fn summary(dir: &Path) -> Result<Value> {
     let mut last = Value::Null;
     let bad_logs = read_lines(&dir.join("logs.jsonl"), |row| last = row)?;
     let finished = matches!(last["kind"].as_str(), Some("finished" | "error"));
-    let by_platform: BTreeMap<_, _> = by_platform
-        .into_iter()
-        .map(|(k, [m, s, c])| (k, json!({"matched":m,"skipped":s,"contacted":c})))
-        .collect();
+    let totals = |map: BTreeMap<String, [usize; 3]>| {
+        map.into_iter()
+            .map(|(k, [m, s, c])| (k, json!({"matched":m,"skipped":s,"contacted":c})))
+            .collect::<BTreeMap<_, _>>()
+    };
     let by_query: Vec<_> = by_query
         .into_iter()
         .map(|(query, [m, s])| json!({"query":query,"matched":m,"skipped":s}))
         .collect();
     Ok(
         json!({"snapshot":snapshot,"evaluated":matched+skipped,"matched":matched,"skipped":skipped,
-        "contacted":contacted,"by_platform":by_platform,"skip_categories":counts,"by_query":by_query,
+        "contacted":contacted,"by_platform":totals(by_platform),"by_source":totals(by_source),"skip_categories":counts,"by_query":by_query,
         "ended":finished,"last_log":last,"invalid_jobs":invalid,"invalid_logs":bad_logs,
         "scope":"按任务内首次出现去重，只统计已作出决定的岗位。仅记录首个跳过原因，放宽某一条件不保证通过其余条件。"}),
     )
@@ -308,7 +319,11 @@ pub fn read(store: &Store, op: &str, args: Value) -> Result<Value> {
                 if let Ok(record) = serde_json::from_value::<Record>(row) {
                     let mut data = job_fields(&record.job);
                     data["at"] = json!(record.recorded_at);
-                    data["query"] = json!(record.search.get("query").and_then(Value::as_str));
+                    data["query"] = if record.job.recommended {
+                        json!(crate::model::BOSS_RECOMMEND)
+                    } else {
+                        json!(record.search.get("query").and_then(Value::as_str))
+                    };
                     records.push(data);
                 } else {
                     invalid += 1;

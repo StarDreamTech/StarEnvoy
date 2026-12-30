@@ -954,6 +954,180 @@ fn login_during_receipt_preserves_uncertain_result_and_prevents_replay() {
 }
 
 #[test]
+fn recommendation_is_explicit_never_a_magic_keyword_and_keeps_native_filters() {
+    let old: Options = serde_json::from_value(json!({"query":"BOSS 推荐"})).unwrap();
+    assert_eq!(old.boss_source, BossSource::Search);
+    assert!(!is_recommendation(&old.urls().unwrap()[0].1));
+    let mut opt = Options {
+        boss_source: BossSource::Recommend,
+        query: String::new(),
+        city: "上海".into(),
+        job_type: "全职".into(),
+        ..options()
+    };
+    let urls = opt.urls().unwrap();
+    assert_eq!(urls.len(), 1);
+    assert!(opt.search_words().is_empty());
+    let (name, url) = &urls[0];
+    assert_eq!(name, BOSS_RECOMMEND);
+    assert!(is_recommendation(url));
+    assert!(url.as_str().contains("city=101020100&"));
+    for (name, value) in opt.boss_filter_params() {
+        assert!(url.query_pairs().any(|(k, v)| k == name && v == value));
+    }
+    assert!(opt.on(Platform::Both).validate().is_err());
+    assert!(opt.on(Platform::Yupao).urls().is_err());
+    opt.query = "BOSS 推荐，Python".into();
+    opt.boss_source = BossSource::RecommendFirst;
+    let plan = opt.urls().unwrap();
+    assert_eq!(plan.len(), 3);
+    assert!(is_recommendation(&plan[0].1));
+    assert!(
+        plan[1]
+            .1
+            .query_pairs()
+            .any(|(k, v)| k == "query" && v == "BOSS 推荐")
+    );
+    assert_eq!(plan[2].0, "Python");
+    let fish = opt.on(Platform::Yupao).urls().unwrap();
+    assert_eq!(fish.len(), 2);
+    assert!(fish.iter().all(|(_, url)| !is_recommendation(url)));
+}
+
+#[test]
+fn feed_and_search_share_deduplication_and_one_budget_with_separate_attribution() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        boss_source: BossSource::RecommendFirst,
+        max_contacts: 2,
+        ..options()
+    };
+    let page = MockPage {
+        pages: [vec![job("a")], vec![job("a"), job("b"), job("c")]].into(),
+        ..Default::default()
+    };
+    let (r, s, actions, jobs, visits) = simulate(&store, &opt, page);
+    assert!(r.is_ok());
+    assert_eq!((visits, s.scanned, s.contacted), (2, 2, 2));
+    assert_eq!(actions.iter().filter(|a| *a == "contact").count(), 2);
+    assert!(jobs[0].recommended);
+    assert!(!jobs[1].recommended);
+    assert_eq!(
+        store
+            .history()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|r| r.job.recommended)
+            .count(),
+        1
+    );
+    let (_, retry, actions, _, _) = simulate(&store, &opt, MockPage::default());
+    assert_eq!((retry.skipped, retry.contacted), (2, 0));
+    assert!(!actions.contains(&"contact".into()));
+}
+
+#[test]
+fn archive_counts_recommendations_separately_from_keyword_search() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        boss_source: BossSource::RecommendFirst,
+        ..options()
+    };
+    let archive = RefCell::new(crate::archive::Archive::begin(&store, &opt).unwrap());
+    let page = MockPage {
+        pages: [vec![job("a")], vec![job("a"), job("b")]].into(),
+        ..Default::default()
+    };
+    Run {
+        page,
+        opt: &opt,
+        store: &store,
+        stop: &AtomicBool::new(false),
+        stats: Stats::default(),
+        emit: &|e| archive.borrow_mut().record(&e).unwrap(),
+    }
+    .execute()
+    .unwrap();
+    drop(archive);
+    let report = crate::archive::read(&store, "summary", json!({})).unwrap();
+    assert_eq!(report["by_source"]["boss_recommend"]["contacted"], 1);
+    assert_eq!(report["by_source"]["boss_search"]["contacted"], 1);
+    assert_eq!(report["by_platform"]["boss"]["contacted"], 2);
+    for file in ["jobs", "history"] {
+        let rows = crate::archive::read(&store, file, json!({"query":BOSS_RECOMMEND})).unwrap();
+        assert_eq!(rows["total"], 1);
+    }
+}
+
+#[test]
+fn recommendations_require_the_selected_city_and_do_not_relax_title_or_salary() {
+    let (_dir, store) = temp();
+    let opt = Options {
+        boss_source: BossSource::Recommend,
+        allow_python_alternatives: false,
+        ..options()
+    };
+    let page = MockPage {
+        jobs: vec![
+            Job {
+                area: "上海·徐汇".into(),
+                ..job("a")
+            },
+            Job {
+                area: String::new(),
+                ..job("b")
+            },
+            Job {
+                salary: "6-8K".into(),
+                ..job("c")
+            },
+            Job {
+                title: "机械工程师".into(),
+                ..job("d")
+            },
+            Job {
+                area: "杭州·西湖".into(),
+                ..job("e")
+            },
+        ],
+        ..Default::default()
+    };
+    let (r, s, actions, jobs, visits) = simulate(&store, &opt, page);
+    assert!(r.is_ok());
+    assert_eq!((visits, s.skipped, s.contacted), (1, 4, 1));
+    assert_eq!(actions, ["cards", "select", "detail", "contact", "outcome"]);
+    assert_eq!(jobs[0].link, job("e").link);
+}
+
+#[test]
+fn recommendation_refuses_wrong_tab_and_resumes_read_only_without_switching_source() {
+    let (_dir, store) = temp();
+    let mut opt = Options {
+        boss_source: BossSource::RecommendFirst,
+        ..options()
+    };
+    let blocked = MockPage {
+        initial_states: ["recommend_mismatch"; 40].into(),
+        ..Default::default()
+    };
+    let (r, _, actions, _, visits) = simulate(&store, &opt, blocked);
+    assert!(r.unwrap_err().is::<SearchBlocked>());
+    assert_eq!(visits, 1);
+    assert!(actions.iter().all(|a| a == "cards"));
+    opt.auto_contact = false;
+    let page = MockPage {
+        current: Some(opt.urls().unwrap()[0].1.clone()),
+        ..Default::default()
+    };
+    let (r, s, actions, jobs, visits) = simulate(&store, &opt, page);
+    assert!(r.is_ok());
+    assert_eq!((visits, s.matched, s.contacted), (0, 2, 0));
+    assert!(jobs.iter().all(|j| j.recommended));
+    assert!(!actions.contains(&"contact".into()));
+}
+
+#[test]
 fn personal_search_switches_keywords_deduplicates_and_obeys_cap() {
     let (_dir, store) = temp();
     let opt = Options {

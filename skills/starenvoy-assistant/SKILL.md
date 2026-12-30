@@ -34,6 +34,7 @@ description: 使用星使 StarEnvoy 的本机 MCP 或 CLI，按求职意向填�
 - 先确认招聘平台。platform 默认为 boss，鱼泡直聘用 yupao。同时运行选 both。两个平台共用本地筛选条件，独立计数。每个平台上限 100 表示 BOSS 和鱼泡各 100，最多合计 200，剩余额度不互借。预览时核对 limits_per_platform，分析时查 data summary 的 by_platform。单站异常不影响另一站，手动停止会同时停止两边。使用「搜索目标」中的平台开关，「岗位要求 → 网页筛选」单独设置是否同步各站筛选。鱼泡仅尝试「免费聊」或「聊一聊」，不会发送简历或支付。无明确回执时请先核实聊天记录，不能把点击数当成成功数。
 - 鱼泡 use_yupao_filters 默认开启，同步学历、经验、招聘者活跃状态以及页面支持的 job_type、company_scales。鱼泡薪资 yupao_salary 默认自动，跨档时不限，手动值用 schema 返回的中文档位。结算方式 yupao_settlement 可选不限、日结、周结、月结、完工结算。预览查看 yupao_filters，实际生效项看「鱼泡网页筛选」日志，网页缺少的求职类型或规模可能无法核实。
 - 2.7.0 起默认开启 BOSS 页面原生预筛（use_boss_filters 为 true）：自动将经验上限、学历上限映射为 BOSS 多选参数，支持求职类型（job_type：不限 / 全职 / 兼职）和公司规模多选（company_scales，空数组表示不限）。薪资预筛 boss_salary 默认“自动”，仅在单一 BOSS 档位能无损覆盖目标时才前置勾选，避免漏掉跨档高薪岗；用户若明确想限定 BOSS 的 10-20K、20-50K 等档位，也可单独设置 boss_salary，星使本地仍按精确 K 数复核。预览与读取返回 boss_filters 摘要。
+- BOSS 岗位来源 boss_source 默认 search（仅搜索），recommend_first 先看网页推荐再搜索，recommend 仅看网页推荐。仅 BOSS 且只看推荐时无需搜索词，岗位名和本地筛选仍生效。推荐和搜索共用去重记录、匹配和沟通上限。双平台时 search_order 是 BOSS 顺序，yupao_search_order 是鱼泡顺序。data summary 的 by_source 按 boss_recommend、boss_search、yupao_search 区分首次发现来源。手机推荐可能与网页不同。
 - 搜索词 query 用逗号分隔。标题关键词默认还会独立搜索，空数组取消标题限制。2.6.2 起可将 search_title_keywords 设为 false 只搜索指定词，保留原来的标题筛选。任一模式的 Python 放宽可能保留提到 FastAPI 的岗位。全部模式仍须标题包含每个词。
 - 2.6.2 起可按岗位名分别排除硬件开发、AUTOSAR、售前、Java 外包，对应 skip_hardware_roles、skip_autosar_roles、skip_presales_roles、skip_outsourced_java。它们优先于 Python 放宽。只排除 Java 外包时不要把 Java 或外包分别加入全文排除词。先查 schema 确认本机支持。
 - 常用浏览器模式下，先在星使打开扩展文件夹，在 Chrome 扩展管理中加载该目录，登录所选招聘平台。专用浏览器模式可直接从星使登录。遇到登录或安全验证，请用户在浏览器完成。

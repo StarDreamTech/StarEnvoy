@@ -80,6 +80,10 @@ function fixture(preference) {
           const cmd = args[0];
           if (!cmd.opening) assert.deepEqual([...target.documentIds], [tab.doc]);
           assert.equal(cmd.personal, true);
+          if (!fish && new URL(tab.url).searchParams.get('query') === null) {
+            assert.equal(cmd.search.recommend, true);
+            assert.equal(cmd.search.cityName, '上海');
+          }
           assert.equal(cmd.search.query, new URL(tab.url).searchParams.get(fish ? 'keywords' : 'query'));
           actions.push(cmd.action);
           const data = { contact: 'clicked', outcome: 'new', cards: tab.cards ?? [] }[cmd.action] ?? true;
@@ -653,6 +657,71 @@ test('Yupao cannot act on another document, platform, search or login screen', a
 });
 
 const dual = {...hello, platform:'both', yupaoCity:'25', contacts:100, filters:{salary:'405'}};
+const feed = {...hello, platform:'boss', queries:[], bossSource:'recommend', filters:{jobType:'1901',degree:'209,203'}};
+
+test('feed alone has no keyword, still uses native filters and does not authorize contact', async () => {
+  const f = fixture();
+  await f.ready(feed);
+  assert.equal(f.popup('state').bossSource, 'recommend');
+  assert.equal(f.urls[0], 'https://www.zhipin.com/web/geek/jobs?city=101020100&jobType=1901&degree=209%2C203');
+  assert.equal((await f.receive({action:'scroll'})).data,true);
+  assert.match((await f.receive({action:'contact'})).error,/未授权/);
+  assert.ok(!f.actions.includes('contact'));
+});
+
+test('feed and search in one tab share the contact limit and require a receipt', async () => {
+  const f=fixture();
+  await f.ready({...feed,bossSource:'recommend_first',queries:['BOSS 推荐'],contacts:1});
+  assert.equal((await f.receive({action:'contact'})).data,'clicked');
+  assert.equal((await f.receive({action:'outcome'})).data,'new');
+  f.advance(8000);
+  assert.equal((await f.receive({action:'search'})).data,true);
+  assert.equal(new URL(f.urls[1]).searchParams.get('query'),'BOSS 推荐');
+  assert.deepEqual((await f.receive(cards)).data,[]);
+  assert.equal(f.tabs.size,1);
+  assert.match((await f.receive({action:'contact'})).error,/沟通限制/);
+  assert.equal(f.actions.filter(a=>a==='contact').length,1);
+});
+
+test('only explicit BOSS feed plans allow an empty keyword list', async()=>{
+  for (const task of [{...feed, bossSource:'random'}, {...feed,bossSource:'recommend_first'},
+    {...feed, platform:'both',yupaoCity:'25'}, {...dual,platform:'yupao',city:'25', filters:{},bossSource:'recommend'},
+    {...feed,queries:['unexpected']}, {...hello,queries:[null]}]) {
+    const f = fixture();
+    assert.ok((await f.start(task)).error);
+    assert.equal(f.urls.length,0);
+  }
+});
+
+test('feed fails closed on changed city, keyword, duplicate city or missing filter before contact', async()=>{
+  for(const modify of [p=>p.set('city','101210100'),p=>p.set('query','x'),
+    p=>p.append('city','101020100'),p=>p.delete('degree'),p=>p.set('position','42')]) {
+    const f=fixture();
+    await f.ready({...feed,contacts:1});
+    const url=new URL(f.tab.url);
+    modify(url.searchParams);
+    f.tab.url=url.href;
+    assert.match((await f.receive({action:'contact'})).error,/推荐页/);
+    assert.deepEqual(f.actions,['cards']);
+  }
+});
+
+test('recommend-first retries and feed-only dual tasks never offset the Yupao keyword index', async()=>{
+  for(const bossSource of ['recommend','recommend_first']) {
+    const {f,command}=await dualFixture({...dual,bossSource,passes:2});
+    assert.equal(new URL(f.urls[0]).searchParams.has('query'),false);
+    assert.equal((await command('yupao','search',{index:1})).data,true);
+    assert.equal(new URL(f.urls.at(-1)).searchParams.get('keywords'),'后端');
+    assert.equal((await command('boss','search',{index:1})).data,true);
+    assert.equal(new URL(f.urls.at(-1)).searchParams.get('query'),bossSource==='recommend'?null:hello.queries[0]);
+    assert.deepEqual((await command('boss','cards',{opening:true})).data,[]);
+    if (bossSource==='recommend_first') {
+      assert.equal((await command('boss','search',{index:3})).data,true);
+      assert.equal(new URL(f.urls.at(-1)).searchParams.has('query'),false);
+    }
+  }
+});
+
 async function dualFixture(task = dual) {
   const f=fixture();
   const plan=await f.start(task);

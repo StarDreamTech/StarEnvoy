@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "星使 · BOSS 与鱼泡直聘助手",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "minimum_chrome_version": "116",
-  "description": "在星使桌面端点击开始，自动在独立的 BOSS 或鱼泡直聘任务页搜索、筛选和沟通。",
+  "description": "从星使桌面端启动，在独立任务页浏览 BOSS 网页推荐、搜索 BOSS 与鱼泡直聘岗位，按条件筛选和沟通。",
   "permissions": [
     "nativeMessaging",
     "scripting",

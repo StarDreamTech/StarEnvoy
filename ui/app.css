@@ -528,6 +528,19 @@ label > input[type='text'] {
   font-weight: 600;
   box-shadow: 0 1px 3px #16314215;
 }
+.sources {
+  display: grid;
+  grid-template-columns: 1fr 1.65fr 1fr;
+  margin-top: 8px;
+  text-align: center;
+}
+.segment.sources span {
+  padding: 6px 1px;
+  white-space: nowrap;
+}
+.sources input:focus-visible + span {
+  outline: 2px solid var(--accent);
+}
 p {
   font-size: 12px;
   line-height: 1.65;

@@ -25,6 +25,7 @@ fn guide() -> Value {
     json!({
         "start":["在星使选择常用浏览器或专用浏览器。常用浏览器需在「安装扩展」打开文件夹，再到 Chrome 的 chrome://extensions 启用开发者模式并加载已解压的扩展。升级后重新加载扩展。","选择平台并在浏览器登录 BOSS 直聘或鱼泡直聘。设置城市、搜索词和岗位条件。","试筛时关闭自动沟通，点击「开始采集」。在采集日志查看跳过原因。","「开始沟通」可能立即联系招聘方，请先核对账号、条件和上限。遇到登录或验证请回到浏览器完成。"],
         "filters":[
+            "boss_source 默认为 search。recommend_first 先看 BOSS 网页推荐再按词搜索，recommend 只看网页推荐。共用 BOSS 去重和上限。双平台时 search_order 展示 BOSS 顺序，鱼泡仍按 yupao_search_order 搜索。",
             "搜索词用逗号分隔。岗位名关键词默认也加入搜索。只搜索指定词时将 search_title_keywords 设为 false，岗位名筛选仍然生效。",
             "硬件开发、AUTOSAR、售前、Java 外包可分别按岗位名排除，优先于 Python 放宽。仅在描述或技能中出现不会触发这些排除项。",
             "提到 Python、FastAPI、Django 或 Flask 时，Python 放宽开关可通过任一模式的标题筛选，并忽略 Spring Boot 和 SpringBoot 排除词。全部模式仍要求标题包含所有词。其他排除词、教学岗等条件仍生效。",

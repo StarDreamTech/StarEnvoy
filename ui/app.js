@@ -4,6 +4,8 @@ const form = $('filters');
 const field = (name) => form.elements.namedItem(name);
 const isYupao = () => field('platform').value === 'yupao';
 const isBoth = () => field('platform').value === 'both';
+const bossSource = () => isYupao() ? 'search' : field('boss_source').value;
+const feedOnly = () => !isBoth() && bossSource() === 'recommend';
 const platformName = () => isBoth() ? '双平台' : isYupao() ? '鱼泡直聘' : 'BOSS 直聘';
 const sites = ['boss', 'yupao'];
 const siteStats = {};
@@ -93,6 +95,7 @@ function setState(title, detail, error = false) {
   $('status').textContent = detail;
 }
 function searchPlan() {
+  if (feedOnly()) return [];
   const words = new Map();
   const inputs = [field('query').value];
   if (field('search_title_keywords').checked) inputs.push(field('title_keywords').value);
@@ -166,6 +169,18 @@ function sync() {
   $('login').hidden = personal;
   $('bossEnabled').checked = !isYupao();
   $('yupaoEnabled').checked = isYupao() || isBoth();
+  $('bossSource').hidden = isYupao();
+  $('bossSourceNote').textContent = {
+    search: '按搜索词逐个查找，不读取推荐列表。',
+    recommend_first: '先看网页推荐，再按词搜索。两种来源去重，共用 BOSS 上限。',
+    recommend: '只看网页推荐，仍按岗位名称和岗位要求筛选。',
+  }[bossSource()];
+  $('queryField').hidden = $('searchTitles').hidden = feedOnly();
+  field('query').required = !feedOnly();
+  field('query').disabled = feedOnly();
+  $('queryLabel').textContent = isBoth() && bossSource() === 'recommend' ? '鱼泡搜索词' : '搜索词';
+  $('scrollLabel').textContent = feedOnly() ? '推荐滚动轮数' :
+    bossSource() === 'search' ? '每词滚动轮数' : '每个来源滚动轮数';
   $('bossFilters').hidden = isYupao();
   $('sites').hidden = !isBoth();
   $('matchLabel').textContent = isBoth() ? '每个平台匹配上限' : '匹配上限';
@@ -173,7 +188,8 @@ function sync() {
   $('fishFilters').hidden = !isYupao() && !isBoth();
   $('chatAction').textContent = isBoth() ? 'BOSS 的「立即沟通」和鱼泡的「免费聊」或「聊一聊」' : isYupao() ? '鱼泡直聘的「免费聊」或「聊一聊」' : 'BOSS 直聘的「立即沟通」';
   const plan = searchPlan();
-  $('keywordNote').textContent = '用逗号或换行分隔。' +
+  $('keywordNote').textContent = feedOnly() ? '用逗号或换行分隔。仅用于筛选推荐岗位。' :
+    (isBoth() && bossSource() === 'recommend' ? '仅鱼泡使用搜索词。' : '用逗号或换行分隔。') +
     (field('search_title_keywords').checked ? '合并去重后' : '岗位名仅用于筛选，') +
     '共搜索 ' + plan.length + ' 个词。';
   $('keywordNote').title = plan.join(' → ');
@@ -260,7 +276,7 @@ function updated(event) {
   }
   sync();
   if ([
-    'city', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact',
+    'city', 'boss_source', 'query', 'title_keywords', 'search_title_keywords', 'auto_contact',
     'use_boss_filters', 'use_yupao_filters', 'yupao_salary', 'yupao_settlement', 'boss_salary', 'job_type', 'company_scales',
     'experiences', 'educations', 'salary_mode', 'salary_k', 'salary_max_enabled', 'salary_max',
   ].includes(event.target.name)) failure = null;
@@ -434,10 +450,13 @@ $('start').onclick = async () => {
   }
   const o = options();
   if (o.personal_browser || !o.auto_contact) return start();
+  const words = searchPlan();
+  const plan = words.length + ' 个搜索词（' + words.join('、') + '）';
   $('summary').textContent =
     o.city +
     ' · ' +
-    searchPlan().length + ' 个搜索词（' + searchPlan().join('、') + '）' +
+    (bossSource() === 'recommend' ? 'BOSS 仅推荐' + (isBoth() ? '，鱼泡使用 ' + plan : '') :
+      bossSource() === 'recommend_first' ? 'BOSS 先推荐再搜索，' + plan : plan) +
     (isBoth() ? '，' + quota(true) + '，各自至少间隔 ' :
       '，本次最多新沟通 ' + o.max_contacts + ' 个岗位，每次至少间隔 ') +
     o.contact_interval +
@@ -526,12 +545,12 @@ const historyColumns = {
   company: '公司',
   salary: '月薪',
   'hr.name': '招聘人',
-  'search.query': '搜索词',
+  'search.query': '来源 / 搜索词',
   status: '沟通状态',
 };
 const cell = (j, k) => k === 'platform'
-  ? (j.link?.startsWith('https://www.yupao.com/') || j.search?.platform === 'yupao' ? '鱼泡' : 'BOSS')
-  : k.split('.').reduce((obj, part) => obj?.[part], j);
+  ? (j.recommended ? 'BOSS 推荐' : j.link?.startsWith('https://www.yupao.com/') || j.search?.platform === 'yupao' ? '鱼泡' : 'BOSS')
+  : k === 'search.query' && j.recommended ? '网页推荐' : k.split('.').reduce((obj, part) => obj?.[part], j);
 function renderSoon() {
   if (renderFrame) return;
   renderFrame = requestAnimationFrame(() => {
@@ -605,7 +624,9 @@ function render() {
       : '若已关闭登录页，可点击右上角「登录平台」重新打开。';
   } else if (failed?.resume_query) {
     heading.textContent = failed.message;
-    hint.textContent = `请在星使打开的原标签页选择「${field('city').value}」，搜索「${failed.resume_query}」。如有验证，请按页面提示完成。看到岗位列表后再读取，仅采集这个搜索词，不会发起沟通。`;
+    const step = failed.resume_query === 'BOSS 推荐' && bossSource() !== 'search'
+      ? '切换到「推荐」' : `搜索「${failed.resume_query}」`;
+    hint.textContent = `请在星使打开的原标签页选择「${field('city').value}」，${step}。如有验证，请按页面提示完成。看到岗位列表后再读取，仅采集当前列表，不会发起沟通。`;
   } else if (failed) {
     heading.textContent = '任务中止';
     hint.textContent = failed.message;
@@ -634,7 +655,7 @@ function detail(j) {
     ...moreColumns,
     recorded_at: '记录时间',
     contacted_at: '沟通时间',
-    'search.query': '搜索词',
+    'search.query': '来源 / 搜索词',
   };
   for (const [key, label] of Object.entries(fields)) {
     const value = cell(j, key);

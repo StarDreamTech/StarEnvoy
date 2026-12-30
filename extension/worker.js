@@ -79,7 +79,7 @@ function authorize(s) {
 
 function state(s) {
   const { contacts, interval, cityName, queries } = s.task;
-  return { platform: s.task.platform, connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
+  return { platform: s.task.platform, bossSource: s.task.bossSource, connected: s.authorized, ticket: s.ticket, contacts, interval, cityName, queries, passes: s.task.passes ?? 1 };
 }
 
 function end(s, error) {
@@ -147,8 +147,12 @@ async function preview(s, msg) {
   let invalid;
   const fish = msg.platform === 'yupao';
   const both = msg.platform === 'both';
+  const source = msg.bossSource === undefined ? 'search' : msg.bossSource;
+  const onlyFeed = source === 'recommend' && !both;
   if (msg.platform !== undefined && !fish && !both && msg.platform !== 'boss') invalid = '招聘平台';
-  else if (!Array.isArray(msg.queries) || !msg.queries.length ||
+  else if (!['search', 'recommend_first', 'recommend'].includes(source) ||
+      (source !== 'search' && (fish || !msg.platform))) invalid = 'BOSS 岗位来源';
+  else if (!Array.isArray(msg.queries) || (onlyFeed ? msg.queries.length !== 0 : !msg.queries.length) ||
       !msg.queries.every((q) => typeof q === 'string' && q.trim())) invalid = '搜索词';
   else if (typeof msg.cityName !== 'string' || !msg.cityName.trim() ||
            typeof msg.city !== 'string' || (fish ? yupaoCities.get(msg.cityName) !== msg.city : !/^\d{9}$/.test(msg.city))) invalid = '城市';
@@ -246,7 +250,10 @@ function inspect(tab, search) {
 
 function matches(params, search) {
   return params instanceof URLSearchParams &&
-    params.get('query') === search.query &&
+    (search.recommend
+      ? !params.get('query') && !params.get('position') && !params.get('industry') &&
+        ![...params.keys()].some(k => params.getAll(k).length > 1)
+      : params.get('query') === search.query) &&
     params.get('city') === search.city &&
     filterKeys.every((k) => normFilter(params.get(k)) === normFilter(search[k]));
 }
@@ -258,6 +265,7 @@ function mismatchReason(tab, params, search) {
   }
   if (params === 'loading') return '任务页仍在加载或跳转';
   if (params === 'home') return '任务页已离开 BOSS 搜索页';
+  if (search.recommend) return '推荐页的城市、来源或筛选条件已更改';
   if (!params.get('query') || !params.get('city')) return '搜索页地址缺少搜索词或城市';
   if (params.get('city') !== search.city) return '搜索城市已更改';
   if (params.get('query') !== search.query) return '搜索词已更改';
@@ -297,20 +305,30 @@ async function inspectTask(s, action) {
 }
 
 async function search(s, index = s.index) {
-  const { queries, passes = 1 } = s.task;
+  const { queries, passes = 1, bossSource = 'search' } = s.task;
+  const fish = s.task.platform === 'yupao';
+  // The plan is built from the authorized preview, never a URL from a command.
+  // Null is internal only. Even a literal keyword "BOSS 推荐" remains a search.
+  const plan = fish || bossSource === 'search' ? queries :
+    bossSource === 'recommend' ? [null] : [null, ...queries];
   if (s.filtering) throw Error('鱼泡筛选尚未完成。');
-  if (!Number.isSafeInteger(index) || index < s.index || index >= queries.length * passes) {
+  if (!Number.isSafeInteger(index) || index < s.index || index >= plan.length * passes) {
     throw Error('没有更多已授权的搜索词。');
   }
   s.index = index + 1;
-  const query = queries[index % queries.length];
-  const fish = s.task.platform === 'yupao';
+  const query = plan[index % plan.length];
   const native = fish && s.task.yupaoFilters;
   const segment = (native?.settlement ? 'p_' + native.settlement : '') + (native?.salary ? 's_' + native.salary : '');
   const path = '/topic/a' + s.task.city + 'c0/' + (segment ? segment + '/' : '');
   const url = fish ? new URL(path, yupao) : new URL('/web/geek/jobs', site);
   const next = { query, city: s.task.city, ...(fish ? { path, ...(native ? { native } : {}) } : s.task.filters ?? {}) };
-  url.search = new URLSearchParams(fish ? { keywords: query } : { ...next, industry: '', position: '' });
+  if (query === null) {
+    next.recommend = true;
+    next.cityName = s.task.cityName;
+    url.search = new URLSearchParams({ city: next.city, ...s.task.filters });
+  } else {
+    url.search = new URLSearchParams(fish ? { keywords: query } : { ...next, industry: '', position: '' });
+  }
   if (!s.tabId) {
     const tab = await chrome.tabs.create({ url: url.href, active: true });
     if (!tab?.id) throw Error('无法创建星使任务页。');
@@ -343,7 +361,7 @@ async function runPage(s, { action, job, opening, backtrack, lastStep }) {
     }
     return { data: params };
   }
-  if (first && !matches(params, s.search)) return { data: 'mismatch' };
+  if (first && !matches(params, s.search)) return { data: s.search.recommend ? 'recommend_mismatch' : 'mismatch' };
   const target = { tabId: s.tabId };
   if (!first) target.documentIds = [s.documentId];
   const [response] = await chrome.scripting.executeScript({

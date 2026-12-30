@@ -80,6 +80,56 @@
     check(changed({ ...opening, action: 'contact' }).error && !clicks, 'no click after city changes');
     const match = pageAt(new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100'));
     check(match(opening).data.length === 1, 'matching search');
+    {
+      const fixture = document.createElement('section');
+      fixture.innerHTML = '<div class="c-expect-select"><a class="synthesis active">推荐</a></div>' +
+        '<div class="c-filter-condition"><span class="cur-city-label">杭州</span></div>' +
+        '<div class="job-list-container"><div class="rec-job-list"></div></div>';
+      document.body.prepend(fixture);
+      const testCard = document.querySelector('.job-card-wrap');
+      const unrelated = testCard.cloneNode(true);
+      unrelated.querySelector('.job-name').textContent = '页面其他岗位';
+      fixture.append(unrelated);
+      fixture.querySelector('.rec-job-list').append(testCard);
+      const base = new URL('https://www.zhipin.com/web/geek/jobs?city=101210100&degree=203,202');
+      const feed = pageAt(base);
+      const input = {action:'cards',opening:true,personal:true,
+        search:{recommend:true,cityName:'杭州',city:'101210100',degree:'202,203'}};
+      const rows = feed(input).data;
+      check(rows.length === 1 && rows[0].title === 'Python 全栈', 'only cards from the selected recommendation list');
+      check(match(opening).data === 'mismatch','keyword request never uses an active recommendation tab');
+      const select = {...input, action:'select',job:rows[0],opening:false};
+      check(feed(select).data, 'select recommended card');
+      const panel = feed({...select,action:'detail'}).data;
+      check(panel.button === 'ready' && !!panel.detail.description, 'read recommended detail');
+      const contact = {...select,action:'contact',job:{...rows[0],hr:panel.hr,detail:panel.detail}};
+      const city = fixture.querySelector('.cur-city-label');
+      city.textContent='上海';
+      check(feed(input).data === 'recommend_mismatch' && feed(contact).error && !clicks, 'city label drift blocks contact');
+      city.textContent='杭州';
+      const tab = fixture.querySelector('.synthesis');
+      tab.classList.remove('active');
+      check(feed(input).data === 'recommend_mismatch' && feed(contact).error && !clicks, 'inactive tab blocks contact');
+      tab.classList.add('active');
+      for (const extra of ['&query=Python','&expectId=123','&position=42','&city=101020100','&salary=403']) {
+        const other = pageAt(new URL(base.href + extra));
+        check(other(input).data === 'recommend_mismatch' && other(contact).error && !clicks, 'reject changed feed ' + extra);
+      }
+      const area = testCard.querySelector('.company-location');
+      area.textContent='北京';
+      check(feed(contact).data === 'changed' && !clicks, 'card moved city');
+      area.textContent='杭州';
+      notice.textContent='请先登录';
+      check(feed(input).error === 'login_required', 'feed cannot bypass login');
+      notice.textContent='';
+      chat.textContent='继续沟通';
+      check(feed(contact).data === 'old' && !clicks, 'skip previous contact');
+      chat.textContent='立即沟通';
+      check(feed(contact).data === 'clicked' && clicks === 1, 'one simulated click on checked feed detail');
+      clicks=0;
+      fixture.before(testCard);
+      fixture.remove();
+    }
     const filteredUrl = new URL('https://www.zhipin.com/web/geek/jobs?query=Python&city=101210100&jobType=1901&salary=405&experience=104,101&degree=203,202&scale=302,303');
     const filteredSearch = {
       query: 'Python', city: '101210100', jobType: '1901', salary: '405',

@@ -346,6 +346,38 @@ fn platform_change_is_previewed_and_persisted_without_overwriting_boss_preferenc
 }
 
 #[test]
+fn recommendation_preview_lists_separate_sources_and_preserves_keywords() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    for (source, plan) in [
+        ("recommend", json!(["BOSS 推荐"])),
+        ("recommend_first", json!(["BOSS 推荐", "Python", "全栈"])),
+    ] {
+        let patch = json!({"platform":"both","boss_source":source});
+        let p = cli(dir, &["config", "preview", "-"], json!({"patch":patch}));
+        assert_eq!(p["search_order"], plan);
+        assert_eq!(p["yupao_search_order"], json!(["Python", "全栈"]));
+        let saved = cli(
+            dir,
+            &["config", "apply", "-"],
+            json!({"patch":patch,"preview_id":p["preview_id"]}),
+        );
+        assert_eq!(saved["filters"]["boss_source"], source);
+        assert_eq!(saved["filters"]["query"], "Python，python");
+        assert_eq!(saved["auto_contact"], false);
+    }
+    assert!(
+        !run(
+            dir,
+            &["config", "preview", "-"],
+            r#"{"patch":{"boss_source":"forged"}}"#
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn both_sites_share_the_search_order_but_show_independent_limits() {
     let dir = fixture();
     let plan = cli(

@@ -215,10 +215,13 @@ impl<'a> Personal<'a> {
             .map(|(k, v)| (k.to_owned(), Value::String(v)))
             .collect();
         let mut hello = json!({"action":"hello","id":1,"version":env!("CARGO_PKG_VERSION"),"desktopStart":true,
-            "queries":urls.iter().map(|(q,_)|q).collect::<Vec<_>>(),
+            "queries":opt.search_words(),
             "platform":opt.platform,"city":opt.city_code(),"cityName":opt.city,"passes":opt.search_passes(),
             "filters":filters,
             "contacts":if opt.auto_contact {opt.max_contacts} else {0},"interval":opt.contact_interval});
+        if opt.platform != Platform::Yupao {
+            hello["bossSource"] = json!(opt.boss_source);
+        }
         if opt.platform != Platform::Boss && opt.use_yupao_filters {
             hello["yupaoFilters"] = opt.yupao_filters();
         }
@@ -562,6 +565,7 @@ fn one_bridge_routes_two_plans_and_disconnects_after_both_finish() {
     let server = thread::spawn(move || {
         let opt = Options {
             platform: Platform::Both,
+            boss_source: crate::model::BossSource::Recommend,
             city: "上海".into(),
             auto_contact: false,
             ..Options::default()
@@ -600,6 +604,8 @@ fn one_bridge_routes_two_plans_and_disconnects_after_both_finish() {
         .unwrap();
     let hello = read_frame(&mut socket).unwrap();
     assert_eq!(hello["platform"], "both");
+    assert_eq!(hello["bossSource"], "recommend");
+    assert_eq!(hello["queries"], json!(["Python", "全栈", "Python后端"]));
     assert_eq!(hello["city"], "101020100");
     assert_eq!(hello["yupaoCity"], "25");
     assert_eq!(hello["contacts"], 0);
